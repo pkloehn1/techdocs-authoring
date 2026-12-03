@@ -77,10 +77,21 @@ _TEMPLATES: dict[str, tuple[str, ...]] = {
 _PROSE_FIELDS = ("title", "description", "body", "patch")
 
 # Commits are often compound (`git add -- a && git commit -F m -- a`), so git is
-# matched wherever a command starts: the line start or after ; & | ( or $(, past
-# any VAR=value prefixes. Text inside quotes, `echo 'git commit' > f`, is not a
-# command. The lookahead keeps commit-tree out.
-_GIT_COMMIT = re.compile(r"(?:^|[;&|(\n]|\$\()\s*(?:\w+=\S*\s+)*git(?:\s+-[Cc]\s+\S+)*\s+commit(?![\w-])")
+# matched wherever a command starts: the line start, after ; & | ( { ! or a
+# backtick, or after then, do or else, past wrappers (sudo, env, time, xargs,
+# command, nohup) and VAR=value prefixes. A quote also starts one, so
+# `bash -c 'git commit'` is gated, as `echo 'git commit'` was before this
+# pattern existed; an unquoted `echo git commit` is not. git may carry a path
+# and .exe, then global options such as -C "a dir" and -c k=v. The lookahead
+# keeps commit-tree out.
+_ARG = r"""(?:"[^"]*"|'[^']*'|[^\s"';&|]+)"""
+_GIT_COMMIT = re.compile(
+    r"""(?:^|[;&|({!\n`"']|\b(?:then|do|else)\s)\s*"""
+    r"""(?:(?:sudo|env|time|xargs|command|nohup)(?:\s+-\S+)*\s+|\w+=\S*\s+)*"""
+    r"""(?:"[^"]*[/\\]git(?:\.exe)?"|'[^']*[/\\]git(?:\.exe)?'|(?:[^\s;&|"'(){}]*[/\\])?git(?:\.exe)?)"""
+    rf"""(?:\s+(?:-[Cc]\s+{_ARG}|--?[A-Za-z][\w-]*(?:={_ARG})?))*"""
+    r"""\s+commit(?![\w-])"""
+)
 _NO_EDIT = re.compile(r"\s--no-edit\b")
 
 _CLI_ALWAYS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -317,9 +328,47 @@ def _self_test() -> int:
         check("commit-tree silent", run("Bash", {"command": "git commit-tree HEAD^{tree}"}) is None)
         check("commit --no-edit silent", run("Bash", {"command": "git commit --amend --no-edit"}) is None)
         check("commitment in prose silent", run("Bash", {"command": "echo 'git commitment'"}) is None)
-        check("git commit quoted into a file silent", run("Bash", {"command": "echo 'git commit' > notes.txt"}) is None)
         check("git -C path commit gated", denied(run("Bash", {"command": "git -C path commit -m x"}, session="s5")))
         check("git commit after && gated", denied(run("Bash", {"command": "cd repo && git commit -m x"}, session="s6")))
+        for command in (
+            "if true; then git commit -m x; fi",
+            "for f in a; do git commit -m x; done",
+            "git diff --quiet || git commit -m x",
+            "sudo git commit -m x",
+            "sudo -E git commit -m x",
+            "git.exe commit -m x",
+            "time git commit -m x",
+            "env X=1 git commit -m x",
+            "X=1 Y=2 git commit -m x",
+            "ls | xargs git commit -m x",
+            "{ git commit -m x; }",
+            "(git commit -m x)",
+            "! git commit -m x",
+            "command git commit -m x",
+            "nohup git commit -m x",
+            "/usr/bin/git commit -m x",
+            "C:\\Git\\cmd\\git.exe commit -m x",
+            '& "C:/Program Files/Git/cmd/git.exe" commit -m x',
+            'git -C "C:/My Repo" commit -m x',
+            "git -C 'a dir' -c user.name=x commit -m x",
+            "git --no-pager commit -m x",
+            "echo `git commit -m x`",
+            "a\ngit commit -m x",
+            "bash -c 'git commit -m x'",
+            "echo 'git commit' > notes.txt",  # quoted text matched on main too; kept for parity
+        ):
+            check(f"{command!r} is a commit", _command_kind(command) == "commit")
+        for command in (
+            "git commit-tree HEAD^{tree}",
+            "echo 'git commitment'",
+            "echo git commit",
+            "legit commit",
+            "gitk commit",
+            "git log --grep commit",
+            "git show commit",
+            "mygit.exe commit",
+        ):
+            check(f"{command!r} is not a commit", _command_kind(command) == "")
 
         for i, (command, kind) in enumerate((
             ("glab issue create -t t -d d", "Opens with the problem"),

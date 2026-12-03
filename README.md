@@ -45,7 +45,7 @@ text, so each subagent's first write of a kind is denied too, told apart by the
 
 | Write | Checklist returned |
 | --- | --- |
-| `git commit` run as a command in Bash or PowerShell (not text inside quotes) | Commit message |
+| `git commit` in Bash or PowerShell where a command starts: after `;`, `&&`, `\|`, `(`, `{`, `!`, `then`, `do`, a quote, or a wrapper such as `sudo`, `env`, or `xargs`, with any path, `.exe`, or global options on `git` | Commit message |
 | `gh issue create`; `gh issue edit` with title or body; `glab issue create`; `glab issue update` with title or description | Issue body |
 | `gh pr create`; `gh pr edit` with title or body; `glab mr create`; `glab mr update` with title or description | Change-request description |
 | `gh pr comment`; `gh pr review` with a body; `glab mr note` | Review comment |
