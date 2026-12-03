@@ -67,6 +67,12 @@ _GITLAB_TOOLS: dict[str, str] = {
     "create_note": "note",
 }
 
+# Kind -> the repository template files that replace its skeleton.
+_TEMPLATES: dict[str, tuple[str, ...]] = {
+    "issue": (".gitlab/issue_templates/*.md", ".github/ISSUE_TEMPLATE/*"),
+    "cr": (".gitlab/merge_request_templates/*.md", ".github/pull_request_template.md", ".github/PULL_REQUEST_TEMPLATE/*"),
+}
+
 # An update that sets none of these (labels, state, milestone) writes no prose.
 _PROSE_FIELDS = ("title", "description", "body", "patch")
 
@@ -149,6 +155,31 @@ def artifact_kind(tool_name: str, tool_input: dict[str, Any]) -> str:
     return kind
 
 
+def template_note(kind: str, cwd: str) -> str:
+    """Name the headings of each issue or merge-request template in *cwd*'s repository, or empty.
+
+    shortcut: reads the repository the session runs in, which is not always the
+    one an MCP call writes to; pass the destination if that misleads in real use.
+    """
+    if kind not in _TEMPLATES or not cwd:
+        return ""
+    try:
+        start = Path(cwd)
+        root = next((d for d in (start, *start.parents) if (d / ".git").exists()), None)
+        notes = []
+        for pattern in _TEMPLATES[kind] if root else ():
+            for path in sorted(root.glob(pattern)):
+                headings = _headings(path.read_text(encoding="utf-8")) if path.is_file() else []
+                if headings:
+                    notes.append(
+                        f"This repository's template {path.name} defines: {', '.join(headings)}. "
+                        "Use those sections, not the skeleton below."
+                    )
+        return "\n".join(notes)
+    except (OSError, ValueError):
+        return ""
+
+
 def first_of_kind(session_id: str, kind: str, state_dir: Path = _STATE_DIR) -> bool:
     """Record *kind* for *session_id*; True only when this is its first write and the record stuck."""
     if not session_id:
@@ -181,15 +212,17 @@ def decide(payload: dict[str, Any], references: Path = _REFERENCES, state_dir: P
     checklist = section(filename, heading, references)
     if not checklist:
         return _context(f"Before sending a {label}, check it against its checklist in {_SKILL}.")
+    note = template_note(kind, str(payload.get("cwd", "")))
+    prefix = f"{note}\n\n" if note else ""
     # A subagent composes its own text, so it gets its own first write; agent_id is absent in the main session.
     session, agent = str(payload.get("session_id", "")), str(payload.get("agent_id") or "")
     if mode != "remind" and first_of_kind(f"{session}__{agent}" if session and agent else session, kind, state_dir):
         return _deny(
-            f"First {label} this session. Check the draft line by line against this checklist "
+            f"{prefix}First {label} this session. Check the draft line by line against this checklist "
             f"from {_SKILL}, revise every line it fails, then send the call again. Later "
             f"{label}s pass with the checklist attached.\n\n{checklist}"
         )
-    return _context(f"{label.capitalize()} checklist ({_SKILL}):\n\n{checklist}")
+    return _context(f"{prefix}{label.capitalize()} checklist ({_SKILL}):\n\n{checklist}")
 
 
 def _context(text: str) -> dict[str, Any]:
@@ -206,13 +239,15 @@ def _deny(reason: str) -> dict[str, Any]:
     }
 
 
-def _unfenced_headings(body: str) -> int:
-    count, fenced = 0, False
+def _headings(body: str) -> list[str]:
+    """The `## ` headings of *body* outside code fences, in order."""
+    out, fenced = [], False
     for line in body.splitlines():
         if line.startswith("```"):
             fenced = not fenced
-        count += line.startswith("## ") and not fenced
-    return count
+        elif line.startswith("## ") and not fenced:
+            out.append(line[3:].strip())
+    return out
 
 
 def _self_test() -> int:
@@ -234,7 +269,7 @@ def _self_test() -> int:
     for kind, (_, filename, heading) in _SECTIONS.items():
         body = section(filename, heading)
         check(f"live section for {kind} found", body.startswith(f"## {heading}"))
-        check(f"live section for {kind} holds one heading", _unfenced_headings(body) == 1)
+        check(f"live section for {kind} holds one heading", len(_headings(body)) == 1)
     check("issue section reaches past its fenced skeleton", "Checklist:" in section("templates-and-checklists.md", "Issue body"))
 
     os.environ.pop("TECHDOCS_SHORT_FORM_GATE", None)
@@ -304,6 +339,28 @@ def _self_test() -> int:
         check("other server's create_issue silent", run("mcp__jira__create_issue", {"title": "t"}) is None)
         check("prose-free GitLab tool silent", run(gl + "create_issue_link", {"target": "x"}) is None)
         check("read tool silent", run(gl + "get_issue", {}) is None)
+
+        repo = Path(scratch) / "repo"
+        (repo / ".git").mkdir(parents=True)
+        (repo / "src").mkdir()
+        (repo / ".gitlab" / "issue_templates").mkdir(parents=True)
+        (repo / ".gitlab" / "issue_templates" / "Bug.md").write_text(
+            "## Summary\n\n```text\n## Not a heading\n```\n\n## Steps to reproduce\n", encoding="utf-8"
+        )
+        (repo / ".github").mkdir()
+        (repo / ".github" / "pull_request_template.md").write_text("## What\n## Why\n", encoding="utf-8")
+
+        def in_repo(tool: str, tool_input: dict[str, Any], session: str) -> Any:
+            return decide({"tool_name": tool, "tool_input": tool_input, "session_id": session, "cwd": str(repo / "src")}, _REFERENCES, state)
+
+        r = in_repo(gl + "create_issue", {"title": "t", "description": "d"}, "tpl")
+        check("issue denial names the repository's template headings",
+              denied(r) and "template Bug.md defines: Summary, Steps to reproduce. Use those sections" in text(r))
+        check("template note comes before the skeleton", 0 <= text(r).find("Bug.md") < text(r).find("## Problem"))
+        r = in_repo("Bash", {"command": "gh pr create --fill"}, "tpl")
+        check("change-request denial names the PR template", denied(r) and "pull_request_template.md defines: What, Why." in text(r))
+        check("commit gets no template note", "defines:" not in text(in_repo("Bash", commit, "tpl")))
+        check("no template, no note", "defines:" not in text(run(gl + "create_issue", {"title": "t"}, session="tpl2")))
 
         missing = run("Bash", commit, session="s9", refs=Path(scratch) / "nowhere")
         check("missing checklist never denies", not denied(missing) and _SKILL in text(missing))
