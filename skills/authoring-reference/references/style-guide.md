@@ -60,9 +60,10 @@ repository sets. The fix is a line break in the right place, not a new limit.
 - **The repository owns the limit.** Read it from the repository's markdownlint
   config. Never raise it, set `MD013: false`, or add an inline
   `markdownlint-disable` comment to get a line through.
-- **Break prose at sentence boundaries: one sentence per line.** Markdown
-  renders consecutive lines as one paragraph, so the output does not change,
-  and a later edit to one sentence touches one line of the diff.
+- **Write one paragraph per line by default.** Where the repository enforces a
+  line-length limit, break the paragraph at sentence boundaries to meet it,
+  never mid-clause. The repository's limit always wins. Markdown renders
+  consecutive lines as one paragraph, so the output does not change.
 - **A single sentence still over the limit is too long.** Split it at a clause
   boundary into two sentences, or cut words (see Brevity above). Do not break
   it mid-clause just to fit.
