@@ -283,6 +283,19 @@ def _listing(added: list[tuple[int, int, int, str]]) -> str:
     return "\n".join(f"- line {n}: {length} characters (limit {limit})" for n, length, limit, _ in added)
 
 
+def _changed(raw: str) -> list[tuple[str, str]]:
+    """(old path, path) per entry of `git diff --name-status -z`; a rename or copy has two paths."""
+    fields, out, i = raw.split("\0"), [], 0
+    while i + 1 < len(fields) and fields[i]:
+        if fields[i][0] in "RC":
+            out.append((fields[i + 1], fields[i + 2]))
+            i += 3
+        else:
+            out.append((fields[i + 1], fields[i + 1]))
+            i += 2
+    return out
+
+
 def staged_findings(cwd: str, references: Path = _REFERENCES) -> str:
     """Why staged Markdown under *cwd*'s repository cannot be committed, or empty.
 
@@ -307,14 +320,14 @@ def staged_findings(cwd: str, references: Path = _REFERENCES) -> str:
         if top.returncode:
             return ""
         root = Path(text(top.stdout).strip())
-        names = git(root, "diff", "--cached", "--name-only", "--diff-filter=AM", "-z", "--", "*.md", "*.markdown")
-        for name in filter(None, text(names.stdout).split("\0")):
+        names = git(root, "diff", "--cached", "--name-status", "--diff-filter=AMR", "-z", "--", "*.md", "*.markdown")
+        for old, name in _changed(text(names.stdout)):
             config = find_config(root / name)
             opts = md013_options(load_config(config)) if config else None
             staged = git(root, "show", f":{name}")
             if opts is None or staged.returncode or _INLINE_CONFIG.search(text(staged.stdout)):
                 continue
-            head = git(root, "show", f"HEAD:{name}")
+            head = git(root, "show", f"HEAD:{old}")
             added = _added(text(head.stdout) if head.returncode == 0 else "", text(staged.stdout), opts)
             if added:
                 parts.append(f"{name} (limit set in {config}):\n{_listing(added)}")
@@ -563,6 +576,8 @@ def _self_test() -> int:
         git("add", "--", "docs/shell.md")
         check("staged file within the limit passes", commit_call() is None)
         check("cwd outside a repository fails open", commit_call(base / "nowhere") is None)
+        check("a rename is read from its old and new paths",
+              _changed("R087\0old.md\0new.md\0M\0b.md\0A\0c.md\0") == [("old.md", "new.md"), ("b.md", "b.md"), ("c.md", "c.md")])
         os.environ.pop("TECHDOCS_SHORT_FORM_GATE", None)
 
         os.environ["TECHDOCS_MARKDOWN_LINT_GATE"] = "remind"
