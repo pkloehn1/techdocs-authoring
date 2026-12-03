@@ -67,8 +67,8 @@ template found is named with its `##` headings ahead of the skeleton, since its
 sections replace the skeleton.
 
 A `git commit` also runs the
-[Markdown line-length gate](#markdown-line-length-gate)'s check on the staged
-Markdown, whatever `TECHDOCS_SHORT_FORM_GATE` is set to.
+[Markdown line-length gate](#markdown-line-length-gate)'s check on the
+Markdown the commit would record, whatever `TECHDOCS_SHORT_FORM_GATE` is set to.
 
 The checklist is read from this plugin's own
 [`templates-and-checklists.md`](skills/authoring-reference/references/templates-and-checklists.md)
@@ -96,7 +96,7 @@ up.
 | Trigger | What happens |
 | --- | --- |
 | `Write`, `Edit`, or `MultiEdit` of a `.md` or `.markdown` file | The text the call would leave is checked against your repository's MD013 settings. A call that adds a line over the limit is denied, with each line's number, length, and limit and the fix guidance as the reason. |
-| `git commit` in Bash or PowerShell, with `.md` or `.markdown` files staged | Each staged file is compared with its `HEAD` version, so Markdown written by a shell command or a script is checked too. A commit whose staged text adds a line over the limit is denied the same way. |
+| `git commit` in Bash or PowerShell | The Markdown the commit would record is compared with its `HEAD` version: each staged `.md` or `.markdown` file, including a renamed one, plus the work-tree copy of each tracked file changed since `HEAD` when the commit carries `-a` or a pathspec or follows a `git add` in the same command, plus each untracked file that `git add -A`, `git add .`, or `git add <path>` would take. The repository is the one the last `-C` on the commit names, else an earlier `cd` in the same command, else the session's working directory. A commit that adds a line over the limit is denied the same way. Markdown written by a shell command or a script is caught here, at the commit, and only when the commit is a command of its own: a commit inside `bash -c '...'` is checked against the index of the session's working directory, and a commit run by a script or an alias is not checked. |
 | Bash or PowerShell output with a markdownlint finding, such as `README.md:110:201 error MD013/line-length` | The fix guidance is attached to the result, whether the command passed (`PostToolUse`) or failed (`PostToolUseFailure`). |
 | A CI job log read through the GitLab MCP job-output tool, with a markdownlint finding | The fix guidance is attached to the result (`PostToolUse`). |
 | A prompt with a markdownlint finding in it, such as pasted linter output | The fix guidance is attached to the prompt (`UserPromptSubmit`). |
@@ -195,8 +195,8 @@ place of them.
   system temp directory (`techdocs-authoring-gate/`). The Markdown line-length
   gate also reads the Markdown file being edited and your repository's
   markdownlint and MegaLinter configs, and writes nothing. On `git commit` it
-  runs read-only `git` commands (`rev-parse`, `diff --cached`, `show`) to read
-  the staged Markdown.
+  runs read-only `git` commands (`rev-parse`, `diff`, `ls-files`, `show`) and
+  reads the work tree to find the Markdown the commit would record.
 
 ## Versioning
 

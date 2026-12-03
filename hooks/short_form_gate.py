@@ -217,9 +217,9 @@ def decide(payload: dict[str, Any], references: Path = _REFERENCES, state_dir: P
     tool_input = tool_input if isinstance(tool_input, dict) else {}
     kind = "" if mode == "off" else artifact_kind(tool_name, tool_input)
     # Markdown written by a shell or a script reaches no edit gate; the commit is the last place to hold it.
-    staged = ""
-    if tool_name in {"Bash", "PowerShell"} and _GIT_COMMIT.search(str(tool_input.get("command", ""))):
-        staged = _staged_markdown(str(payload.get("cwd", "")), references)
+    staged, command = "", str(tool_input.get("command", ""))
+    if tool_name in {"Bash", "PowerShell"} and _GIT_COMMIT.search(command):
+        staged = _staged_markdown(str(payload.get("cwd", "")), references, command)
     hold = bool(staged) and os.environ.get("TECHDOCS_MARKDOWN_LINT_GATE", "").strip().lower() != "remind"
 
     def respond(text: str) -> dict[str, Any]:
@@ -246,12 +246,12 @@ def decide(payload: dict[str, Any], references: Path = _REFERENCES, state_dir: P
     return respond(f"{prefix}{label.capitalize()} checklist ({_SKILL}):\n\n{checklist}")
 
 
-def _staged_markdown(cwd: str, references: Path) -> str:
-    """The Markdown gate's finding on staged files, or empty; it imports this module, so it loads late."""
+def _staged_markdown(cwd: str, references: Path, command: str) -> str:
+    """The Markdown gate's finding on what *command* commits, or empty; it imports this module, so it loads late."""
     try:
         from markdown_lint_gate import staged_findings
 
-        return staged_findings(cwd, references)
+        return staged_findings(cwd, references, command)
     except Exception:  # noqa: BLE001 -- a backstop bug must never block a commit
         return ""
 
