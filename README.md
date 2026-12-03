@@ -23,8 +23,8 @@ session.
 |---|---|---|
 | Subagent | `technical-writer` | Drafting/review persona with a scoped tool allow-list; preloads the reference skill and works in its own context |
 | Skill | `authoring-reference` | Portable writing craft — style-guide selection, Diataxis, templates/checklists, single-sourcing, the writing process, and dual human+AI-agent docs (progressive disclosure via `references/`) |
-| Hook | `short_form_gate.py` (`PreToolUse`) | Holds the first short-form write of each session against that artifact's checklist; see [Short-form gate](#short-form-gate) |
-| Hook | `markdown_lint_gate.py` (`PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `UserPromptSubmit`) | Holds Markdown edits to your repository's MD013 line length, and answers markdownlint findings with the fix guidance; see [Markdown line-length gate](#markdown-line-length-gate) |
+| Hook | `short_form_gate.py` (`PreToolUse`) | Holds the first short-form write of each session, and of each subagent, against that artifact's checklist; see [Short-form gate](#short-form-gate) |
+| Hook | `markdown_lint_gate.py` (`PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `UserPromptSubmit`) | Holds Markdown edits and staged Markdown at commit to your repository's MD013 line length, and answers markdownlint findings with the fix guidance; see [Markdown line-length gate](#markdown-line-length-gate) |
 
 The skill conforms to the open [Agent Skills](https://agentskills.io)
 specification, so it is portable to other skills-compatible agents. The hooks
@@ -39,15 +39,17 @@ gate puts the checklist in front of the draft before the write runs.
 The first write of each artifact kind in a session is denied, with that
 artifact's skeleton and checklist as the reason. Claude checks the draft against
 it, revises, and sends the call again. That retry and every later write of the
-kind pass, with the checklist attached as context.
+kind pass, with the checklist attached as context. A subagent composes its own
+text, so each subagent's first write of a kind is denied too, told apart by the
+`agent_id` Claude Code puts in a subagent's hook input.
 
 | Write | Checklist returned |
 | --- | --- |
-| `git commit` in a Bash or PowerShell command | Commit message |
-| `gh issue create`; `gh issue edit` with title or body | Issue body |
-| `gh pr create`; `gh pr edit` with title or body | Change-request description |
-| `gh pr comment`; `gh pr review` with a body | Review comment |
-| `gh issue comment` | Short, constrained formats |
+| `git commit` run as a command in Bash or PowerShell (not text inside quotes) | Commit message |
+| `gh issue create`; `gh issue edit` with title or body; `glab issue create`; `glab issue update` with title or description | Issue body |
+| `gh pr create`; `gh pr edit` with title or body; `glab mr create`; `glab mr update` with title or description | Change-request description |
+| `gh pr comment`; `gh pr review` with a body; `glab mr note` | Review comment |
+| `gh issue comment`; `glab issue note` | Short, constrained formats |
 | GitLab MCP: create or update an issue, or patch its description | Issue body |
 | GitLab MCP: create or update a merge request | Change-request description |
 | GitLab MCP: merge-request notes, threads, and draft notes | Review comment |
@@ -56,6 +58,17 @@ kind pass, with the checklist attached as context.
 An update that sets no title, description, body, or patch (labels, state,
 milestone) is not gated, and neither is `git commit --no-edit`. GitLab MCP means
 any MCP server whose name contains `gitlab`.
+
+For an issue or a change request, the gate also looks in the repository the
+session runs in for `.gitlab/issue_templates/*.md`,
+`.gitlab/merge_request_templates/*.md`, `.github/ISSUE_TEMPLATE/*`,
+`.github/pull_request_template.md`, and `.github/PULL_REQUEST_TEMPLATE/*`. Each
+template found is named with its `##` headings ahead of the skeleton, since its
+sections replace the skeleton.
+
+A `git commit` also runs the
+[Markdown line-length gate](#markdown-line-length-gate)'s check on the staged
+Markdown, whatever `TECHDOCS_SHORT_FORM_GATE` is set to.
 
 The checklist is read from this plugin's own
 [`templates-and-checklists.md`](skills/authoring-reference/references/templates-and-checklists.md)
@@ -82,8 +95,10 @@ up.
 
 | Trigger | What happens |
 | --- | --- |
-| `Write` or `Edit` of a `.md` or `.markdown` file | The text the call would leave is checked against your repository's MD013 settings. A call that adds a line over the limit is denied, with each line's number, length, and limit and the fix guidance as the reason. |
+| `Write`, `Edit`, or `MultiEdit` of a `.md` or `.markdown` file | The text the call would leave is checked against your repository's MD013 settings. A call that adds a line over the limit is denied, with each line's number, length, and limit and the fix guidance as the reason. |
+| `git commit` in Bash or PowerShell, with `.md` or `.markdown` files staged | Each staged file is compared with its `HEAD` version, so Markdown written by a shell command or a script is checked too. A commit whose staged text adds a line over the limit is denied the same way. |
 | Bash or PowerShell output with a markdownlint finding, such as `README.md:110:201 error MD013/line-length` | The fix guidance is attached to the result, whether the command passed (`PostToolUse`) or failed (`PostToolUseFailure`). |
+| A CI job log read through the GitLab MCP job-output tool, with a markdownlint finding | The fix guidance is attached to the result (`PostToolUse`). |
 | A prompt with a markdownlint finding in it, such as pasted linter output | The fix guidance is attached to the prompt (`UserPromptSubmit`). |
 
 The limit is your repository's, never the plugin's. The hook looks for the
@@ -103,8 +118,11 @@ word such as a URL, `extends`, and `MD013: false`. A line the file already
 had over the limit does not block an edit; only lines the call adds do.
 
 The gate stays silent when no config is found, when the file carries an
-inline `<!-- markdownlint-... -->` comment, when an `Edit`'s old string does
-not match the file, or when the hook fails in any way. The guidance is read
+inline `<!-- markdownlint-... -->` comment that names `MD013` or
+`line-length` or disables every rule, when an edit's old string does not
+match the file, or when the hook fails in any way. An inline comment about
+another rule does not silence it. The commit check gives up after five
+seconds of `git` calls and lets the commit through. The guidance is read
 from this plugin's
 [`style-guide.md`](skills/authoring-reference/references/style-guide.md) on
 every call.
@@ -114,9 +132,9 @@ your Claude Code settings:
 
 | Value | Behaviour |
 | --- | --- |
-| unset | Deny an edit that adds an over-long line; attach the guidance to findings |
-| `remind` | Attach the line list and guidance to the edit; never deny |
-| `off` | Do nothing, for edits, tool output, and prompts |
+| unset | Deny an edit or a commit that adds an over-long line; attach the guidance to findings |
+| `remind` | Attach the line list and guidance to the edit or commit; never deny |
+| `off` | Do nothing, for edits, commits, tool output, and prompts |
 
 Disabling the plugin with `/plugin disable techdocs-authoring` removes both
 hooks together with the skill and the subagent.
@@ -172,10 +190,13 @@ place of them.
   `WebSearch`.
 - The hooks run locally with the standard library only and make no network
   calls. Both read the tool call and this plugin's reference files. The
-  short-form gate writes one small file per session under the system temp
-  directory (`techdocs-authoring-gate/`). The Markdown line-length gate also
-  reads the Markdown file being edited and your repository's markdownlint and
-  MegaLinter configs, and writes nothing.
+  short-form gate also reads your repository's issue and merge-request
+  templates, and writes one small file per session and per subagent under the
+  system temp directory (`techdocs-authoring-gate/`). The Markdown line-length
+  gate also reads the Markdown file being edited and your repository's
+  markdownlint and MegaLinter configs, and writes nothing. On `git commit` it
+  runs read-only `git` commands (`rev-parse`, `diff --cached`, `show`) to read
+  the staged Markdown.
 
 ## Versioning
 
