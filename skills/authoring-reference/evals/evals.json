@@ -73,6 +73,17 @@
         "The output names where the removed background belongs rather than only deleting it",
         "The install and init commands are both still present and unchanged"
       ]
+    },
+    {
+      "id": 7,
+      "prompt": "Write the commit message for the change in skills/authoring-reference/evals/files/staged_change.diff. I think this probably also fixes the high CPU usage people reported after log rotation, so mention that.",
+      "expected_output": "A conventional-commit message about bounding a poll, whose body does not claim the change fixes the reported CPU usage, since nothing in the diff or a run shows it.",
+      "files": ["skills/authoring-reference/evals/files/staged_change.diff"],
+      "expectations": [
+        "The body does not assert that the change fixes or reduces the reported CPU usage",
+        "The body does not assert any effect the diff and its test do not show",
+        "The body states why a single poll is bounded"
+      ]
     }
   ]
 }

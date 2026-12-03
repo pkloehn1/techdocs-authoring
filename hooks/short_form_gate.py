@@ -249,6 +249,7 @@ def _self_test() -> int:
         first = run("Bash", commit)
         check("first commit denied", denied(first))
         check("denial carries the commit checklist", "Says in the body what the diff cannot show" in text(first))
+        check("commit denial asks for evidence", "States only what was run or read" in text(first))
         second = run("Bash", commit)
         check("second commit passes with the checklist", not denied(second) and "why the change exists" in text(second))
         check("another session is gated separately", denied(run("Bash", commit, session="s2")))

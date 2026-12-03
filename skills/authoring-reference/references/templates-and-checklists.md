@@ -238,6 +238,14 @@ Checklist:
   numbers.
 - Links the issue rather than restating it.
 - Describes the change, never the author's process.
+- States only what was run or read: each claim about an event, a rule, a
+  feature or a run names the command or file it came from, or it is cut. A
+  claim that cannot be checked now is not written.
+- The header and trailers follow the repository's convention as its
+  commit-lint configuration and recent history show: required scope, allowed
+  types, one spelling for each trailer.
+- No narration of how the change was found or tested ('seen failing',
+  'throwaway', 'I ran').
 
 ## Issue body (no mode)
 
