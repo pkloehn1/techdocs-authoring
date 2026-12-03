@@ -70,24 +70,34 @@ _GITLAB_TOOLS: dict[str, str] = {
 # An update that sets none of these (labels, state, milestone) writes no prose.
 _PROSE_FIELDS = ("title", "description", "body", "patch")
 
-# Searched anywhere in the command, because commits are often compound:
-# `git add -- a && git commit -F m -- a`. The lookahead keeps commit-tree out.
-_GIT_COMMIT = re.compile(r"\bgit(?:\s+-[Cc]\s+\S+)*\s+commit(?![\w-])")
+# Commits are often compound (`git add -- a && git commit -F m -- a`), so git is
+# matched wherever a command starts: the line start or after ; & | ( or $(, past
+# any VAR=value prefixes. Text inside quotes, `echo 'git commit' > f`, is not a
+# command. The lookahead keeps commit-tree out.
+_GIT_COMMIT = re.compile(r"(?:^|[;&|(\n]|\$\()\s*(?:\w+=\S*\s+)*git(?:\s+-[Cc]\s+\S+)*\s+commit(?![\w-])")
 _NO_EDIT = re.compile(r"\s--no-edit\b")
 
-_GH_ALWAYS: tuple[tuple[re.Pattern[str], str], ...] = (
+_CLI_ALWAYS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bgh\s+issue\s+create\b"), "issue"),
     (re.compile(r"\bgh\s+pr\s+create\b"), "cr"),
     (re.compile(r"\bgh\s+issue\s+comment\b"), "note"),
     (re.compile(r"\bgh\s+pr\s+comment\b"), "review"),
+    (re.compile(r"\bglab\s+issue\s+create\b"), "issue"),
+    (re.compile(r"\bglab\s+mr\s+create\b"), "cr"),
+    (re.compile(r"\bglab\s+issue\s+note\b"), "note"),
+    (re.compile(r"\bglab\s+mr\s+note\b"), "review"),
 )
-# These subcommands also change labels, state, or a verdict with no prose.
-_GH_IF_PROSE: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"\bgh\s+issue\s+edit\b"), "issue"),
-    (re.compile(r"\bgh\s+pr\s+edit\b"), "cr"),
-    (re.compile(r"\bgh\s+pr\s+review\b"), "review"),
-)
+# These subcommands also change labels, state, or a verdict with no prose, so
+# they count only with a flag that carries prose.
 _GH_PROSE_FLAG = re.compile(r"\s(?:-b|--body|-F|--body-file|-t|--title)(?=[\s=])")
+_GLAB_PROSE_FLAG = re.compile(r"\s(?:-t|--title|-d|--description)(?=[\s=])")
+_CLI_IF_PROSE: tuple[tuple[re.Pattern[str], str, re.Pattern[str]], ...] = (
+    (re.compile(r"\bgh\s+issue\s+edit\b"), "issue", _GH_PROSE_FLAG),
+    (re.compile(r"\bgh\s+pr\s+edit\b"), "cr", _GH_PROSE_FLAG),
+    (re.compile(r"\bgh\s+pr\s+review\b"), "review", _GH_PROSE_FLAG),
+    (re.compile(r"\bglab\s+issue\s+update\b"), "issue", _GLAB_PROSE_FLAG),
+    (re.compile(r"\bglab\s+mr\s+update\b"), "cr", _GLAB_PROSE_FLAG),
+)
 
 
 def section(filename: str, heading: str, references: Path = _REFERENCES) -> str:
@@ -115,11 +125,11 @@ def section(filename: str, heading: str, references: Path = _REFERENCES) -> str:
 def _command_kind(command: str) -> str:
     if _GIT_COMMIT.search(command):
         return "" if _NO_EDIT.search(command) else "commit"
-    for pattern, kind in _GH_ALWAYS:
+    for pattern, kind in _CLI_ALWAYS:
         if pattern.search(command):
             return kind
-    for pattern, kind in _GH_IF_PROSE:
-        if pattern.search(command) and _GH_PROSE_FLAG.search(command):
+    for pattern, kind, prose_flag in _CLI_IF_PROSE:
+        if pattern.search(command) and prose_flag.search(command):
             return kind
     return ""
 
@@ -251,6 +261,23 @@ def _self_test() -> int:
         check("commit-tree silent", run("Bash", {"command": "git commit-tree HEAD^{tree}"}) is None)
         check("commit --no-edit silent", run("Bash", {"command": "git commit --amend --no-edit"}) is None)
         check("commitment in prose silent", run("Bash", {"command": "echo 'git commitment'"}) is None)
+        check("git commit quoted into a file silent", run("Bash", {"command": "echo 'git commit' > notes.txt"}) is None)
+        check("git -C path commit gated", denied(run("Bash", {"command": "git -C path commit -m x"}, session="s5")))
+        check("git commit after && gated", denied(run("Bash", {"command": "cd repo && git commit -m x"}, session="s6")))
+
+        for i, (command, kind) in enumerate((
+            ("glab issue create -t t -d d", "Opens with the problem"),
+            ("glab mr create --fill", "Names what reviewers must check"),
+            ("glab issue note 3 -m x", "bottom line, then impact"),
+            ("glab mr note 3 -m x", "Marks itself blocking or optional"),
+            ("glab issue update 3 -d x", "Opens with the problem"),
+            ("glab issue update 3 --title x", "Opens with the problem"),
+            ("glab mr update 3 -t x", "Names what reviewers must check"),
+            ("glab mr update 3 --description=x", "Names what reviewers must check"),
+        )):
+            r = run("Bash", {"command": command}, session=f"glab{i}")
+            check(f"{command} gated", denied(r) and kind in text(r))
+        check("glab mr update with labels only silent", run("Bash", {"command": "glab mr update 3 --label x"}) is None)
 
         check("gh pr create gated", denied(run("Bash", {"command": "gh pr create --fill"}, session="gh")))
         check("gh issue create gated", denied(run("Bash", {"command": "gh issue create -t t -b b"}, session="gh")))
