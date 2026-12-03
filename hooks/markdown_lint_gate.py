@@ -3,14 +3,19 @@
 
 Three events, one script:
 
-- PreToolUse on Write and Edit of a ``.md`` or ``.markdown`` file: compute the
-  text the call leaves behind and deny it when it adds a line over the
-  repository's MD013 limit, listing each line with the fix guidance.
-- PostToolUse and PostToolUseFailure on Bash and PowerShell: when the output
-  holds a markdownlint finding (``file.md:110:201 error MD013/line-length``),
-  attach the guidance. A failing linter exits non-zero, which Claude Code
-  reports as PostToolUseFailure, so both events are needed.
+- PreToolUse on Write, Edit and MultiEdit of a ``.md`` or ``.markdown`` file:
+  compute the text the call leaves behind and deny it when it adds a line over
+  the repository's MD013 limit, listing each line with the fix guidance.
+- PostToolUse and PostToolUseFailure on Bash and PowerShell, and PostToolUse on
+  the GitLab MCP job-log tool: when the output holds a markdownlint finding
+  (``file.md:110:201 error MD013/line-length``), attach the guidance. A failing
+  linter exits non-zero, which Claude Code reports as PostToolUseFailure, so
+  both events are needed.
 - UserPromptSubmit: the same, for linter output the operator pastes.
+
+Markdown written by Bash, PowerShell or a script never reaches the edit gate,
+so the short-form hook calls ``staged_findings`` on every ``git commit`` and
+holds staged Markdown to the same check.
 
 The limit comes from the repository's own markdownlint config, found the way
 MegaLinter and markdownlint-cli2 find it, and the guidance from this plugin's
@@ -32,12 +37,15 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
+import time
 from collections import Counter
 from pathlib import Path
 from typing import Any
 
+import short_form_gate
 from short_form_gate import _REFERENCES, _SKILL, section
 
 # Rule -> (reference file, heading prefix of its fix section).
@@ -53,9 +61,15 @@ _MEGALINTER_CONFIGS = (".mega-linter.yml", ".mega-linter.yaml")
 # MegaLinter. The location prefix keeps a rule named in prose from matching.
 _FINDING = re.compile(r":\d+(?::\d+)?\s+(?:error\s+|warning\s+)?(MD0\d\d)/([a-z][a-z-]*)")
 
-# shortcut: an inline markdownlint comment can change any rule for any range;
-# the gate stays silent on such files rather than model the comment grammar.
-_INLINE_CONFIG = re.compile(r"<!--\s*markdownlint-")
+# An inline comment that names MD013 or line-length, or disables every rule.
+# shortcut: such a comment silences the gate for the whole file, not only the
+# range it covers; model the ranges if a real file needs it.
+_INLINE_CONFIG = re.compile(
+    r"<!--\s*markdownlint-(?:disable(?:-file|-line|-next-line)?\s*-->|[\w-]+[^>]*?(?:\bMD013\b|line[-_]length))",
+    re.IGNORECASE,
+)
+
+_STAGED_BUDGET = 5.0  # seconds of git calls, inside the hook's 10-second timeout
 
 # From markdownlint's lib/md013.mjs.
 _NOT_WRAPPABLE = re.compile(r"^(?:[#>\s]*\s)?\S*$")
@@ -252,10 +266,74 @@ def guidance(rules: set[tuple[str, str]], references: Path = _REFERENCES) -> str
     return "\n\n".join(parts)
 
 
+def _added(before: str, after: str, opts: dict[str, Any]) -> list[tuple[int, int, int, str]]:
+    """The violations in *after* that *before* did not already have."""
+    # A line already over the limit is not this change's doing; each one excuses one copy.
+    existing = Counter(v[3] for v in violations(before, opts))
+    added = []
+    for v in violations(after, opts):
+        if existing[v[3]]:
+            existing[v[3]] -= 1
+        else:
+            added.append(v)
+    return added
+
+
+def _listing(added: list[tuple[int, int, int, str]]) -> str:
+    return "\n".join(f"- line {n}: {length} characters (limit {limit})" for n, length, limit, _ in added)
+
+
+def staged_findings(cwd: str, references: Path = _REFERENCES) -> str:
+    """Why staged Markdown under *cwd*'s repository cannot be committed, or empty.
+
+    The backstop for Markdown written by a shell or a script, which the edit
+    gate never sees. Judges only lines the staged text adds over HEAD, with
+    the edit gate's config discovery and exemptions. Empty on any error.
+    """
+    if not cwd or os.environ.get("TECHDOCS_MARKDOWN_LINT_GATE", "").strip().lower() == "off":
+        return ""
+    deadline = time.monotonic() + _STAGED_BUDGET
+
+    def git(where: Path | str, *args: str) -> subprocess.CompletedProcess[bytes]:
+        timeout = max(0.1, deadline - time.monotonic())
+        return subprocess.run(["git", "-C", str(where), *args], capture_output=True, timeout=timeout, check=False)
+
+    def text(raw: bytes) -> str:
+        return raw.decode("utf-8", errors="replace").replace("\r\n", "\n")
+
+    parts = []
+    try:
+        top = git(cwd, "rev-parse", "--show-toplevel")
+        if top.returncode:
+            return ""
+        root = Path(text(top.stdout).strip())
+        names = git(root, "diff", "--cached", "--name-only", "--diff-filter=AM", "-z", "--", "*.md", "*.markdown")
+        for name in filter(None, text(names.stdout).split("\0")):
+            config = find_config(root / name)
+            opts = md013_options(load_config(config)) if config else None
+            staged = git(root, "show", f":{name}")
+            if opts is None or staged.returncode or _INLINE_CONFIG.search(text(staged.stdout)):
+                continue
+            head = git(root, "show", f"HEAD:{name}")
+            added = _added(text(head.stdout) if head.returncode == 0 else "", text(staged.stdout), opts)
+            if added:
+                parts.append(f"{name} (limit set in {config}):\n{_listing(added)}")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ""
+    if not parts:
+        return ""
+    return (
+        "The staged Markdown adds lines over the repository's MD013 line length. "
+        "Rewrite them, stage the files again, then send the commit again:\n\n"
+        + "\n\n".join(parts)
+        + f"\n\nFrom {_SKILL}:\n\n{guidance({('MD013', 'line-length')}, references)}"
+    )
+
+
 def _edit_gate(payload: dict[str, Any], mode: str, references: Path) -> dict[str, Any] | None:
     tool_input = payload.get("tool_input")
     tool = payload.get("tool_name")
-    if not isinstance(tool_input, dict) or tool not in ("Write", "Edit"):
+    if not isinstance(tool_input, dict) or tool not in ("Write", "Edit", "MultiEdit"):
         return None
     path = Path(str(tool_input.get("file_path", "")))
     if path.suffix.lower() not in _MD_SUFFIXES:
@@ -267,25 +345,23 @@ def _edit_gate(payload: dict[str, Any], mode: str, references: Path) -> dict[str
     if tool == "Write":
         after = str(tool_input.get("content", ""))
     else:
-        old, new = str(tool_input.get("old_string", "")), str(tool_input.get("new_string", ""))
-        if not old or old not in before:
+        edits = tool_input.get("edits") if tool == "MultiEdit" else [tool_input]
+        if not isinstance(edits, list):
             return None
-        after = before.replace(old, new) if tool_input.get("replace_all") else before.replace(old, new, 1)
+        after = before
+        for e in edits:  # MultiEdit applies each edit to the result of the last
+            old, new = (str(e.get(k, "")) for k in ("old_string", "new_string")) if isinstance(e, dict) else ("", "")
+            if not old or old not in after:
+                return None
+            after = after.replace(old, new) if e.get("replace_all") else after.replace(old, new, 1)
     config = find_config(path)
     opts = md013_options(load_config(config)) if config else None
     if opts is None or _INLINE_CONFIG.search(after):
         return None
-    # A line already over the limit is not this edit's doing; each one excuses one copy.
-    existing = Counter(v[3] for v in violations(before, opts))
-    added = []
-    for v in violations(after, opts):
-        if existing[v[3]]:
-            existing[v[3]] -= 1
-        else:
-            added.append(v)
+    added = _added(before, after, opts)
     if not added:
         return None
-    listing = "\n".join(f"- line {n}: {length} characters (limit {limit})" for n, length, limit, _ in added)
+    listing = _listing(added)
     message = (
         f"This {tool} leaves {path.name} with lines over the MD013 line length set in {config}. "
         f"Rewrite them, then send the call again:\n{listing}\n\n"
@@ -393,6 +469,9 @@ def _self_test() -> int:
         check("reference definition passes", write(ml, f"[ref]: https://example.com/{'a' * 300} \"t\"\n") is None)
         check("front matter skipped", write(ml, f"---\ntitle: {prose}\n---\n\nok\n") is None)
         check("inline disable fails open", write(ml, f"<!-- markdownlint-disable MD013 -->\n{prose}\n") is None)
+        check("inline line-length alias fails open", write(ml, f"<!-- markdownlint-disable-next-line line-length -->\n{prose}\n") is None)
+        check("bare inline disable fails open", write(ml, f"<!-- markdownlint-disable -->\n{prose}\n") is None)
+        check("unrelated inline disable still gates", denied(write(ml, f"<!-- markdownlint-disable MD033 -->\n{prose}\n")))
         check("non-Markdown file silent", write(ml, prose, name="notes.txt") is None)
         check("code block checked by default", denied(write(ml, f"```text\n{prose}\n```\n")))
 
@@ -437,6 +516,55 @@ def _self_test() -> int:
         check("replace_all reaches every match", "line 3:" in text(edit("a", prose, replace_all=True)))
         check("replace once reaches only the first", "line 3:" not in text(edit("a", prose)))
 
+        def multi(*edits: tuple[str, str]) -> Any:
+            tool_input = {"file_path": str(doc), "edits": [{"old_string": o, "new_string": n} for o, n in edits]}
+            return decide({"hook_event_name": "PreToolUse", "tool_name": "MultiEdit", "tool_input": tool_input})
+
+        r = multi(("a", "b"), ("b", prose))
+        check("MultiEdit applies edits in order and denies a long line", denied(r) and "line 1: 271" in text(r))
+        check("MultiEdit within the limit passes", multi(("a", "b"), ("b", "c")) is None)
+        check("MultiEdit with an unmatched edit silent", multi(("a", "b"), ("absent", prose)) is None)
+
+        # The commit-time backstop for Markdown written by a shell or a script.
+        os.environ["TECHDOCS_SHORT_FORM_GATE"] = "off"  # leave only this gate's answer
+        staged_repo = base / "staged"
+        staged_repo.mkdir()
+
+        def git(*args: str) -> None:
+            subprocess.run(["git", "-C", str(staged_repo), *args], check=True, capture_output=True)
+
+        def commit_call(cwd: Path = staged_repo) -> Any:
+            payload = {"tool_name": "Bash", "tool_input": {"command": "git commit -m x"}, "session_id": "md", "cwd": str(cwd)}
+            return short_form_gate.decide(payload)
+
+        git("init", "-q")
+        (staged_repo / ".markdownlint.json").write_text('{"MD013": {"line_length": 80}}', encoding="utf-8")
+        (staged_repo / "docs").mkdir()
+        (staged_repo / "docs" / "shell.md").write_text(f"# Shell\n\n{prose}\n", encoding="utf-8")
+        check("unstaged long line not judged", commit_call() is None)
+        git("add", "--", "docs/shell.md")
+        r = commit_call(staged_repo / "docs")
+        check("staged long line denied at commit", denied(r) and "docs/shell.md" in text(r) and "line 3: 271" in text(r))
+        check("commit denial carries the guidance", "one sentence per line" in text(r))
+        os.environ.pop("TECHDOCS_SHORT_FORM_GATE", None)
+        payload = {"tool_name": "Bash", "tool_input": {"command": "git commit -m x"}, "session_id": "md", "cwd": str(staged_repo)}
+        r = short_form_gate.decide(payload, state_dir=base / "state")
+        check("first commit denial carries both the staged lines and the checklist",
+              denied(r) and "docs/shell.md" in text(r) and "Commit message" in text(r))
+        os.environ["TECHDOCS_SHORT_FORM_GATE"] = "off"
+        check("non-commit command skips the staged check", short_form_gate.decide(
+            {"tool_name": "Bash", "tool_input": {"command": "git status"}, "cwd": str(staged_repo)}) is None)
+        os.environ["TECHDOCS_MARKDOWN_LINT_GATE"] = "remind"
+        check("remind mode attaches the staged finding", not denied(commit_call()) and "docs/shell.md" in text(commit_call()))
+        os.environ["TECHDOCS_MARKDOWN_LINT_GATE"] = "off"
+        check("off mode skips the staged check", commit_call() is None)
+        os.environ.pop("TECHDOCS_MARKDOWN_LINT_GATE", None)
+        (staged_repo / "docs" / "shell.md").write_text("# Shell\n\nShort.\n", encoding="utf-8")
+        git("add", "--", "docs/shell.md")
+        check("staged file within the limit passes", commit_call() is None)
+        check("cwd outside a repository fails open", commit_call(base / "nowhere") is None)
+        os.environ.pop("TECHDOCS_SHORT_FORM_GATE", None)
+
         os.environ["TECHDOCS_MARKDOWN_LINT_GATE"] = "remind"
         r = write(ml, prose + "\n")
         check("remind mode attaches without denying", not denied(r) and "line 1: 271" in text(r))
@@ -450,6 +578,16 @@ def _self_test() -> int:
         def shell(event: str, response: Any, extra: dict[str, Any] | None = None) -> Any:
             payload = {"hook_event_name": event, "tool_name": "Bash", "tool_input": {"command": "git push"}, "tool_response": response}
             return decide({**payload, **(extra or {})})
+
+        def matchers(event: str) -> list[str]:
+            config = json.loads((Path(__file__).resolve().parent / "hooks.json").read_text(encoding="utf-8"))
+            return [m.get("matcher", "") for m in config["hooks"][event] if any("markdown_lint_gate.py" in h["command"] for h in m["hooks"])]
+
+        check("hooks.json routes MultiEdit to the edit gate", any(re.search(m, "MultiEdit") for m in matchers("PreToolUse")))
+        job_log = "mcp__gitlab-local__get_pipeline_job_output"
+        check("hooks.json routes GitLab job logs to the findings check", any(re.search(m, job_log) for m in matchers("PostToolUse")))
+        r = decide({"hook_event_name": "PostToolUse", "tool_name": job_log, "tool_input": {}, "tool_response": [{"type": "text", "text": "$ lint\n" + finding}]})
+        check("job-log finding attaches guidance", "one sentence per line" in text(r))
 
         r = shell("PostToolUse", {"stdout": finding, "stderr": "", "interrupted": False})
         check("PostToolUse attaches MD013 guidance", out(r).get("hookEventName") == "PostToolUse" and "one sentence per line" in text(r))

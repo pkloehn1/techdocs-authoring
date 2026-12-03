@@ -202,27 +202,47 @@ def first_of_kind(session_id: str, kind: str, state_dir: Path = _STATE_DIR) -> b
 def decide(payload: dict[str, Any], references: Path = _REFERENCES, state_dir: Path = _STATE_DIR) -> dict[str, Any] | None:
     """The hook response for *payload*, or None to stay silent."""
     mode = os.environ.get("TECHDOCS_SHORT_FORM_GATE", "").strip().lower()
-    if mode == "off":
-        return None
-    tool_input = payload.get("tool_input")
-    kind = artifact_kind(str(payload.get("tool_name", "")), tool_input if isinstance(tool_input, dict) else {})
+    tool_name, tool_input = str(payload.get("tool_name", "")), payload.get("tool_input")
+    tool_input = tool_input if isinstance(tool_input, dict) else {}
+    kind = "" if mode == "off" else artifact_kind(tool_name, tool_input)
+    # Markdown written by a shell or a script reaches no edit gate; the commit is the last place to hold it.
+    staged = ""
+    if tool_name in {"Bash", "PowerShell"} and _GIT_COMMIT.search(str(tool_input.get("command", ""))):
+        staged = _staged_markdown(str(payload.get("cwd", "")), references)
+    hold = bool(staged) and os.environ.get("TECHDOCS_MARKDOWN_LINT_GATE", "").strip().lower() != "remind"
+
+    def respond(text: str) -> dict[str, Any]:
+        text = "\n\n".join(t for t in (staged, text) if t)
+        return _deny(text) if hold else _context(text)
+
     if not kind:
-        return None
+        return respond("") if staged else None
     label, filename, heading = _SECTIONS[kind]
     checklist = section(filename, heading, references)
     if not checklist:
-        return _context(f"Before sending a {label}, check it against its checklist in {_SKILL}.")
+        return respond(f"Before sending a {label}, check it against its checklist in {_SKILL}.")
     note = template_note(kind, str(payload.get("cwd", "")))
     prefix = f"{note}\n\n" if note else ""
     # A subagent composes its own text, so it gets its own first write; agent_id is absent in the main session.
     session, agent = str(payload.get("session_id", "")), str(payload.get("agent_id") or "")
     if mode != "remind" and first_of_kind(f"{session}__{agent}" if session and agent else session, kind, state_dir):
-        return _deny(
+        hold = True
+        return respond(
             f"{prefix}First {label} this session. Check the draft line by line against this checklist "
             f"from {_SKILL}, revise every line it fails, then send the call again. Later "
             f"{label}s pass with the checklist attached.\n\n{checklist}"
         )
-    return _context(f"{prefix}{label.capitalize()} checklist ({_SKILL}):\n\n{checklist}")
+    return respond(f"{prefix}{label.capitalize()} checklist ({_SKILL}):\n\n{checklist}")
+
+
+def _staged_markdown(cwd: str, references: Path) -> str:
+    """The Markdown gate's finding on staged files, or empty; it imports this module, so it loads late."""
+    try:
+        from markdown_lint_gate import staged_findings
+
+        return staged_findings(cwd, references)
+    except Exception:  # noqa: BLE001 -- a backstop bug must never block a commit
+        return ""
 
 
 def _context(text: str) -> dict[str, Any]:
