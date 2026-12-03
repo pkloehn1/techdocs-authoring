@@ -2,7 +2,7 @@
 
 One copy-paste skeleton plus one reviewer checklist per core artifact. Each is
 labeled with its Diataxis mode. The skeletons show structure; fill them in your
-repo's voice and conventions. The last five entries cover short-form artifacts
+repo's voice and conventions. The last six entries cover short-form artifacts
 that belong to no mode.
 
 ## README (how-to-shaped front door)
@@ -295,3 +295,24 @@ Checklist:
 - Claims to close an issue only when that issue's criteria are met; otherwise
   references it.
 - Names what reviewers must check that the pipeline cannot.
+
+## Status report (no mode)
+
+```text
+## Summary
+<Each item in one line: repository and branch, state, decision asked.
+The only place an item may appear twice.>
+
+## <Feature>
+- <Repository> `<branch>`: <state>.
+  Decision: <the question, answerable here>, or none.
+  Evidence: <the command run or the file read>.
+  Verified: <what that evidence shows>. Unverified: <what it does not>.
+```
+
+Checklist:
+
+- Every item names its repository and branch.
+- Nothing outside the summary is stated twice.
+- Every decision request can be answered without opening another document.
+- Verified and unverified are stated per item.
