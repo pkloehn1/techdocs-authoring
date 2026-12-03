@@ -249,6 +249,9 @@ Checklist:
 
 ## Issue body (no mode)
 
+If the destination has a template, its sections replace this skeleton; the
+checklist below still applies.
+
 ```text
 ## Problem
 <What is wrong, and the evidence for it.>
@@ -273,6 +276,9 @@ Checklist:
 - Links related issues instead of restating them.
 
 ## Change-request description (no mode)
+
+If the destination has a template, its sections replace this skeleton; the
+checklist below still applies.
 
 ```text
 <The destination template's sections, in its order.>
