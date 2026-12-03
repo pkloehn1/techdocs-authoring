@@ -4,7 +4,8 @@
 A reminder that arrives with the tool call comes after the text is composed, so
 it can only change the next write, and a paraphrase of a checklist reads as the
 checklist. This hook instead denies the first write of each artifact kind in a
-session, with that artifact's skeleton and checklist as the reason, so the draft
+session, and in each subagent of it, with that artifact's skeleton and checklist
+as the reason, so the draft
 is checked before it ships. Later writes of the kind pass with the checklist
 attached. See pkloehn1/techdocs-authoring#7.
 
@@ -170,7 +171,9 @@ def decide(payload: dict[str, Any], references: Path = _REFERENCES, state_dir: P
     checklist = section(filename, heading, references)
     if not checklist:
         return _context(f"Before sending a {label}, check it against its checklist in {_SKILL}.")
-    if mode != "remind" and first_of_kind(str(payload.get("session_id", "")), kind, state_dir):
+    # A subagent composes its own text, so it gets its own first write; agent_id is absent in the main session.
+    session, agent = str(payload.get("session_id", "")), str(payload.get("agent_id") or "")
+    if mode != "remind" and first_of_kind(f"{session}__{agent}" if session and agent else session, kind, state_dir):
         return _deny(
             f"First {label} this session. Check the draft line by line against this checklist "
             f"from {_SKILL}, revise every line it fails, then send the call again. Later "
@@ -228,8 +231,9 @@ def _self_test() -> int:
     with tempfile.TemporaryDirectory() as scratch:
         state = Path(scratch) / "state"
 
-        def run(tool: str, tool_input: dict[str, Any], session: str = "s1", refs: Path = _REFERENCES) -> Any:
-            return decide({"tool_name": tool, "tool_input": tool_input, "session_id": session}, refs, state)
+        def run(tool: str, tool_input: dict[str, Any], session: str = "s1", refs: Path = _REFERENCES, agent: str = "") -> Any:
+            payload = {"tool_name": tool, "tool_input": tool_input, "session_id": session}
+            return decide({**payload, "agent_id": agent} if agent else payload, refs, state)
 
         commit = {"command": "git add -- a.md && git commit -F m.txt -- a.md"}
         first = run("Bash", commit)
@@ -238,6 +242,10 @@ def _self_test() -> int:
         second = run("Bash", commit)
         check("second commit passes with the checklist", not denied(second) and "why the change exists" in text(second))
         check("another session is gated separately", denied(run("Bash", commit, session="s2")))
+        check("a subagent is gated separately from its parent", denied(run("Bash", commit, agent="a1")))
+        check("the same subagent's retry passes", not denied(run("Bash", commit, agent="a1")))
+        sub = run("Bash", commit, session="s4", agent="a2")
+        check("main session unaffected by a subagent's denial", denied(sub) and denied(run("Bash", commit, session="s4")))
         check("PowerShell commit gated", denied(run("PowerShell", {"command": "git -C repo commit -m x"}, session="s3")))
         check("git add alone silent", run("Bash", {"command": "git add -- a.md"}) is None)
         check("commit-tree silent", run("Bash", {"command": "git commit-tree HEAD^{tree}"}) is None)
