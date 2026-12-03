@@ -6,16 +6,7 @@ A Claude Code plugin that adds a **technical-writer subagent**, a
 The content is portable, vendor-neutral, and conformant with the open
 [Agent Skills](https://agentskills.io) specification.
 
-It is built for *writing and reviewing* technical docs: picking a canonical
-style guide, classifying each doc with the Diataxis four-mode model, applying
-templates and reviewer checklists for READMEs, how-tos, tutorials, reference,
-ADRs, runbooks, release notes, and the six short-form artifacts an engineer
-writes daily (commit message, issue body, change-request description, review
-comment, code comment, status report), single-sourcing content, running a
-disciplined writing
-process, and making docs serve both humans and AI agents. The subagent drafts
-and reviews in its own context, so doc-heavy work doesn't flood your main
-session.
+It is built for *writing and reviewing* technical docs: picking a canonical style guide, classifying each doc with the Diataxis four-mode model, applying templates and reviewer checklists for READMEs, how-tos, tutorials, reference, ADRs, runbooks, release notes, and the six short-form artifacts an engineer writes daily (commit message, issue body, change-request description, review comment, code comment, status report), single-sourcing content, running a disciplined writing process, and making docs serve both humans and AI agents. The subagent drafts and reviews in its own context, so doc-heavy work doesn't flood your main session.
 
 ## What's inside
 
