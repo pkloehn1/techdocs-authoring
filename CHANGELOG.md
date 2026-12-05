@@ -4,6 +4,29 @@ All notable changes to this plugin are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 adheres to [Semantic Versioning](https://semver.org).
 
+## [0.5.1](https://github.com/pkloehn1/techdocs-authoring/compare/v0.5.0...v0.5.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **hooks:** check renamed-and-edited Markdown at commit ([74a3457](https://github.com/pkloehn1/techdocs-authoring/commit/74a3457d7a8f2ffdf742e323547d5c36cfc72033))
+* **hooks:** check what a commit records from the work tree and -C ([c0e0878](https://github.com/pkloehn1/techdocs-authoring/commit/c0e08785f599c1ab747830e4c877a57ec1063eba))
+* **hooks:** gate each subagent's first short-form write separately ([6a8c28d](https://github.com/pkloehn1/techdocs-authoring/commit/6a8c28da41ac9cfe82f4e6687b1c1918fa50e8e3))
+* **hooks:** gate glab writes and only real git commit invocations ([bb1b06e](https://github.com/pkloehn1/techdocs-authoring/commit/bb1b06e2de096658e451b50308691b31e992c42e))
+* **hooks:** hold staged and multi-edit Markdown to the MD013 limit ([1ecbe2d](https://github.com/pkloehn1/techdocs-authoring/commit/1ecbe2da2c68104c3899584c5fc81dc956080c1a))
+* **hooks:** name the repository's issue and merge-request template sections ([e6530e2](https://github.com/pkloehn1/techdocs-authoring/commit/e6530e26cfb03bd3bd68576206187d89520846b1))
+* **hooks:** recognise wrapped, keyword-led and quoted git commit forms ([10dc36e](https://github.com/pkloehn1/techdocs-authoring/commit/10dc36ed23502a8d3f994aa1f805cdcff681dc18))
+
+
+### Documentation
+
+* **authoring-reference:** add a status report skeleton and checklist ([0dcfea6](https://github.com/pkloehn1/techdocs-authoring/commit/0dcfea61f9a365dc6f7276b0304a15376eed4117))
+* **authoring-reference:** default to one paragraph per line ([e4a232d](https://github.com/pkloehn1/techdocs-authoring/commit/e4a232d5c3af46dac09075a4d85062d96c4cea6b))
+* **authoring-reference:** hold commit bodies to what was run or read ([39a9cbc](https://github.com/pkloehn1/techdocs-authoring/commit/39a9cbcea7f8e4ad5821874a4c01a7fb0ff1b18b))
+* **authoring-reference:** put the destination's template ahead of the skeleton ([84d8689](https://github.com/pkloehn1/techdocs-authoring/commit/84d8689dba0d6c3872ec64de1c7e2a4188735ade))
+* rejoin paragraphs broken mid-clause in the README and skill ([aa54a2f](https://github.com/pkloehn1/techdocs-authoring/commit/aa54a2f28e441b8bbcfc854f28e8b4341345324a))
+* say what the gates now cover for subagents, glab and staged Markdown ([77fa28f](https://github.com/pkloehn1/techdocs-authoring/commit/77fa28f7ac5a52c28ce27b6a431e573705df12ca))
+
 ## [0.5.0](https://github.com/pkloehn1/techdocs-authoring/compare/v0.4.0...v0.5.0) (2026-10-22)
 
 
