@@ -79,6 +79,7 @@ Each one reproduces a failure that happened, not a hypothetical:
 | 4 | A commit body that listed changed files and narrated the session instead of saying why |
 | 5 | A comment that paraphrased its loop, beside a regular expression with none — the one case that earns a what |
 | 6 | A getting-started page that opened with history and buried the first command |
+| 7 | A commit body that asserted a side effect nothing had checked |
 
 ## Reviewed qualitatively, not asserted
 

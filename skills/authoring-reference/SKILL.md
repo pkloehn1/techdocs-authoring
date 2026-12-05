@@ -1,18 +1,7 @@
 ---
 name: authoring-reference
 description: >-
-  Use when writing, structuring, or reviewing any README, how-to, tutorial,
-  reference, ADR, runbook, release notes, or AI-agent-readable docs. Use it as
-  well for every short-form artifact: a commit message, an issue body, a
-  change-request description, a review comment, or a code comment. Reach for it
-  on those five even when the writing looks too small to need help, because
-  short prose is where this skill is skipped and where the writing goes wrong;
-  each one has a skeleton and a reviewer checklist. Reference knowledge and an
-  authoring playbook for technical documentation: picking a canonical style
-  guide, the Diataxis four-mode model (tutorial/how-to/reference/explanation),
-  copy-paste templates and reviewer checklists, single-sourcing and content
-  reuse, a writing process that leads with the bottom line, and writing docs
-  that serve both humans and AI agents.
+  Use when writing, structuring, or reviewing any README, how-to, tutorial, reference, ADR, runbook, release notes, or AI-agent-readable docs. Use it as well for every short-form artifact: a commit message, an issue body, a change-request description, a review comment, a code comment, or a status report. Reach for it on those six even when the writing looks too small to need help, because short prose is where this skill is skipped and where the writing goes wrong; each one has a skeleton and a reviewer checklist. Reference knowledge and an authoring playbook for technical documentation: picking a canonical style guide, the Diataxis four-mode model (tutorial/how-to/reference/explanation), copy-paste templates and reviewer checklists, single-sourcing and content reuse, a writing process that leads with the bottom line, and writing docs that serve both humans and AI agents.
 license: MIT
 compatibility: >-
   Vendor- and tool-neutral. Defaults to the Microsoft / Google / Apple style
@@ -46,12 +35,13 @@ name the artifact, then check the matching checklist. Already drafting without
 having done that? Stop and do it — one lookup now, or a rewrite later.
 
 In Claude Code, this plugin's hook holds that moment for the short-form
-artifacts: the first commit, issue, change request, or comment of a session is
-denied with its checklist as the reason. The denial is the lookup, not a fault.
-Check the draft against each line, revise, and send it again. A second hook
-holds Markdown line length the same way: an edit that adds a line over the
-repository's MD013 limit is denied, and a markdownlint finding in tool output
-or a pasted prompt arrives with the fix from
+artifacts: the first commit, issue, change request, or comment of a session,
+and of each subagent, is denied with its checklist as the reason. The denial
+is the lookup, not a fault. Check the draft against each line, revise, and
+send it again. A second hook holds Markdown line length the same way: an edit,
+or a commit of staged Markdown, that adds a line over the repository's MD013
+limit is denied, and a markdownlint finding in tool output, a CI job log, or a
+pasted prompt arrives with the fix from
 [references/style-guide.md](references/style-guide.md).
 
 - Pick a canonical style guide and the highest-agreement mechanical rules
@@ -60,8 +50,8 @@ or a pasted prompt arrives with the fix from
   → [references/doc-types-and-diataxis.md](references/doc-types-and-diataxis.md)
 - Copy-paste section skeletons + reviewer checklists for the seven core
   artifacts (README, how-to, tutorial, reference, ADR, runbook, release notes)
-  and for the five short-form artifacts (commit message, issue body,
-  change-request description, review comment, code comment)
+  and for the six short-form artifacts (commit message, issue body,
+  change-request description, review comment, code comment, status report)
   → [references/templates-and-checklists.md](references/templates-and-checklists.md)
 - When and how to reuse content (single-sourcing, DITA tiers, change-impact)
   → [references/single-sourcing-and-reuse.md](references/single-sourcing-and-reuse.md)

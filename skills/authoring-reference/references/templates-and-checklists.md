@@ -2,7 +2,7 @@
 
 One copy-paste skeleton plus one reviewer checklist per core artifact. Each is
 labeled with its Diataxis mode. The skeletons show structure; fill them in your
-repo's voice and conventions. The last five entries cover short-form artifacts
+repo's voice and conventions. The last six entries cover short-form artifacts
 that belong to no mode.
 
 ## README (how-to-shaped front door)
@@ -238,8 +238,19 @@ Checklist:
   numbers.
 - Links the issue rather than restating it.
 - Describes the change, never the author's process.
+- States only what was run or read: each claim about an event, a rule, a
+  feature or a run names the command or file it came from, or it is cut. A
+  claim that cannot be checked now is not written.
+- The header and trailers follow the repository's convention as its
+  commit-lint configuration and recent history show: required scope, allowed
+  types, one spelling for each trailer.
+- No narration of how the change was found or tested ('seen failing',
+  'throwaway', 'I ran').
 
 ## Issue body (no mode)
+
+If the destination has a template, its sections replace this skeleton; the
+checklist below still applies.
 
 ```text
 ## Problem
@@ -266,6 +277,9 @@ Checklist:
 
 ## Change-request description (no mode)
 
+If the destination has a template, its sections replace this skeleton; the
+checklist below still applies.
+
 ```text
 <The destination template's sections, in its order.>
 
@@ -281,3 +295,24 @@ Checklist:
 - Claims to close an issue only when that issue's criteria are met; otherwise
   references it.
 - Names what reviewers must check that the pipeline cannot.
+
+## Status report (no mode)
+
+```text
+## Summary
+<Each item in one line: repository and branch, state, decision asked.
+The only place an item may appear twice.>
+
+## <Feature>
+- <Repository> `<branch>`: <state>.
+  Decision: <the question, answerable here>, or none.
+  Evidence: <the command run or the file read>.
+  Verified: <what that evidence shows>. Unverified: <what it does not>.
+```
+
+Checklist:
+
+- Every item names its repository and branch.
+- Nothing outside the summary is stated twice.
+- Every decision request can be answered without opening another document.
+- Verified and unverified are stated per item.

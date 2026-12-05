@@ -43,8 +43,9 @@ Each short-form artifact has its own skeleton and checklist: the
 [commit message](templates-and-checklists.md#commit-message-no-mode), the
 [issue body](templates-and-checklists.md#issue-body-no-mode), the
 [change-request description](templates-and-checklists.md#change-request-description-no-mode),
-the [review comment](templates-and-checklists.md#review-comment-no-mode), and
-the [code comment](templates-and-checklists.md#code-comment-no-mode).
+the [review comment](templates-and-checklists.md#review-comment-no-mode), the
+[code comment](templates-and-checklists.md#code-comment-no-mode), and the
+[status report](templates-and-checklists.md#status-report-no-mode).
 
 ## The editing pass
 

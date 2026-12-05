@@ -1,5 +1,5 @@
 {
-  "description": "Holds the first short-form write of a session (commit, issue, change request, comment) against its checklist, and Markdown edits and markdownlint findings to the line-length guidance, from the authoring-reference skill",
+  "description": "Holds the first short-form write of a session and of each subagent (commit, issue, change request, comment) against its checklist, and Markdown edits, staged Markdown and markdownlint findings to the line-length guidance, from the authoring-reference skill",
   "hooks": {
     "PreToolUse": [
       {
@@ -13,7 +13,7 @@
         ]
       },
       {
-        "matcher": "^(Write|Edit)$",
+        "matcher": "^(Write|Edit|MultiEdit)$",
         "hooks": [
           {
             "type": "command",
@@ -25,7 +25,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "^(Bash|PowerShell)$",
+        "matcher": "^(Bash|PowerShell|mcp__.*gitlab.*__get_pipeline_job_output)$",
         "hooks": [
           {
             "type": "command",
