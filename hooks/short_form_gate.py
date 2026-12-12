@@ -90,11 +90,11 @@ _COMMENTS: tuple[tuple[frozenset[str], re.Pattern[str], re.Pattern[str]], ...] =
     (frozenset({".sql", ".lua", ".hs"}), re.compile(r"^\s*--"), re.compile(r"\s--\s")),
 )
 
-# A brief asks for document work when a writing verb governs a document word: up to three words before it, in the
-# same clause, and not negated.
-_DOC_ASK = re.compile(r"\b(?:write|draft|update|edit|add|create|rewrite|revise|document|restructure)\b(?: [\w'-]+){0,3}? "
+# A brief asks for document work when a writing verb governs a document word: up to six words before it, in the
+# same clause, and not negated. A token ending in .md counts as a document word.
+_DOC_ASK = re.compile(r"\b(?:write|draft|update|edit|add|create|rewrite|revise|document|restructure|expand)\b(?: \S+){0,6}? "
                       r"(?:readme|runbook|how-?to|tutorial|adr|changelog|release notes|architecture (?:page|doc|document|overview)"
-                      r"|style guide|guide|documentation|docs)\b")
+                      r"|style guide|guide|documentation|docs|doc|spec|design doc|contributing|security policy|\S+\.md)(?!\S)")
 _NEGATIONS = {"not", "never", "no", "don't", "dont", "without"}
 _NAMED = re.compile(r"authoring-reference|technical-writer", re.IGNORECASE)
 # Built-in agent types that have no Write or Edit tool.
@@ -349,14 +349,14 @@ def _comment_lines(text: str, suffix: str) -> Counter[str]:
                    if full.search(line) or any(balanced(line[:m.start()]) for m in inline.finditer(line)))
 
 
-def _in_scope(path: Path) -> bool:
-    """Whether the profile module holds this write to be the plugin's; any failure leaves the write alone."""
+def _write_view(path: Path, kind: str) -> tuple[bool, int, str, str]:
+    """(held, threshold, where it is set, the repository's note) from one read of the profile; any failure leaves the write alone."""
     try:
-        from repo_profile import write_in_scope
+        from repo_profile import write_view
 
-        return write_in_scope(path)
+        return write_view(path, kind)
     except Exception:  # noqa: BLE001 -- a scope bug must never block a write
-        return False
+        return False, 10, "the plugin's default", ""
 
 
 def _prose(text: str) -> tuple[Counter[str], Counter[str]]:
@@ -379,35 +379,27 @@ def _profile_note(kind: str, cwd: str) -> str:
         return ""
 
 
-def _route_threshold(cwd: str) -> tuple[int, str]:
-    try:
-        from repo_profile import route_threshold
-
-        return route_threshold(cwd)
-    except Exception:  # noqa: BLE001 -- a profile bug must never block a write
-        return 10, "the plugin's default"
-
-
 def _write_gate(payload: dict[str, Any], tool: str, tool_input: dict[str, Any], references: Path, state_dir: Path, mode: str) -> dict[str, Any] | None:
     """Hold a Markdown document or code-comment write on its route: lite inline, full by step-in."""
     from markdown_lint_gate import proposed_text
 
     path = Path(str(tool_input.get("file_path", "")))
     suffix, markdown = path.suffix.lower(), path.suffix.lower() in (".md", ".markdown")
-    if not (markdown or any(suffix in s for s, _, _ in _COMMENTS)) or not _in_scope(path):
+    if not (markdown or any(suffix in s for s, _, _ in _COMMENTS)):
+        return None
+    key, label, filename, heading = _doc_kind(path) if markdown else ("comment", *_SECTIONS["comment"])
+    held, threshold, source, note = _write_view(path, key)
+    if not held:
         return None  # plan, memory and scratch files, fixtures, and files outside a repository are not the repository's documents
     texts = proposed_text(tool, tool_input)
     if texts is None:
         return None
     before, after = texts
-    cwd = str(path.parent)  # the profile of the repository written to, not the session's
     if markdown:
-        key, label, filename, heading = _doc_kind(path)
         (text_after, heads_after), (text_before, heads_before) = _prose(after), _prose(before)
         prose, headings = list((text_after - text_before).elements()), list((heads_after - heads_before).elements())
         if not prose and not headings:
             return None
-        threshold, source = _route_threshold(cwd)
         if "technical-writer" in str(payload.get("agent_type", "")):
             route, why = "lite", "the technical-writer agent is itself the full route"
         elif not before and not path.exists():
@@ -419,14 +411,12 @@ def _write_gate(payload: dict[str, Any], tool: str, tool_input: dict[str, Any], 
         else:
             route, why = "lite", f"it adds {len(prose)} prose lines and no heading, within the threshold of {threshold} set in {source}"
     elif _comment_lines(after, suffix) - _comment_lines(before, suffix):
-        key, label, filename, heading = "comment", *_SECTIONS["comment"]
         route, why = "lite", "it adds or changes a code comment"
     else:
         return None
     checklist = section(filename, heading, references)
     if not checklist:
         return _context(f"Before writing this {label}, check it against its checklist in {_SKILL}.")
-    note = _profile_note(key, cwd)
     body = f"{note}\n\n{checklist}" if note else checklist
     session = _session_key(payload)
     first = mode != "remind" and first_of_kind(session, f"{route}:{key}", state_dir)
@@ -446,8 +436,9 @@ def _write_gate(payload: dict[str, Any], tool: str, tool_input: dict[str, Any], 
 
 def _asks_for_docs(brief: str) -> bool:
     """Whether a writing verb governs a document word in some clause of *brief*, not negated."""
-    for clause in re.split(r"[.;:!?\n]+", brief.lower()):
-        words = " ".join(re.findall(r"[a-z0-9'-]+", clause))
+    # A clause ends at punctuation followed by a space or the end, so the dot in a file name does not end one.
+    for clause in re.split(r"[.;:!?]+(?=\s|$)|\n", brief.lower()):
+        words = " ".join(re.findall(r"[a-z0-9'./_-]*[a-z0-9]", clause))
         for m in _DOC_ASK.finditer(words):
             if not _NEGATIONS & set(words[:m.start()].split()[-3:]):
                 return True
@@ -467,8 +458,9 @@ def _cannot_write(agent_type: str, cwd: str) -> bool:
             continue
         front = text.split("---", 2)[1] if text.startswith("---") and text.count("---") >= 2 else ""
         tools = re.search(r"^tools:(.*(?:\n[ \t]+-.*)*)", front, re.MULTILINE)
-        # No tools line means the agent inherits every tool.
-        return bool(tools) and not re.search(r"\b(?:Write|Edit|MultiEdit|NotebookEdit)\b|\*", tools[1])
+        # No tools line means the agent inherits every tool; `*` means every tool only as a whole entry, not inside Bash(git:*).
+        entries = [e.strip(" \t-[]'\"") for e in re.split(r"[,\n]", tools[1])] if tools else []
+        return bool(tools) and not any(e == "*" or e.split("(")[0] in ("Write", "Edit", "MultiEdit", "NotebookEdit") for e in entries)
     return False
 
 
@@ -714,6 +706,8 @@ def _self_test() -> int:
         docs = git_repo(Path(scratch) / "docs-repo", {
             "README.md": "# Tool\n\nWhat it does.\n", ".gitignore": "tmp/\n",
             ".claude/agents/reader.md": "---\nname: reader\ndescription: Reads.\ntools: Read, Grep, Glob\n---\nRead only.\n",
+            ".claude/agents/gitter.md": "---\nname: gitter\ndescription: Reads git.\ntools: Read, Grep, Bash(git:*)\n---\nGit only.\n",
+            ".claude/agents/anything.md": "---\nname: anything\ndescription: All tools.\ntools: Read, *\n---\nAll.\n",
         })
         readme = docs / "README.md"
 
@@ -783,6 +777,13 @@ def _self_test() -> int:
         r = write_call(big, "t4", tool="Edit")
         check("a profile threshold above the default is refused and the default applies",
               denied(r) and "Full route" in text(r) and "only lower" in text(r))
+        profile_file.write_text(json.dumps({"version": 1, "level": "open-source", "route_threshold": 50, "exclude": ["archive/**"],
+                                            "guides": [{"path": "README.md", "group": "govern", "topic": "x"}]}), encoding="utf-8")
+        r = write_call(big, "t5", tool="Edit")
+        check("a refused field leaves the rest of the profile in force: its guides",
+              "This repository's guides: README.md" in text(r) and "only lower" in text(r))
+        check("a refused field leaves the rest of the profile in force: its exclusions",
+              write_call(fresh(docs / "archive" / "kept.md"), "t5") is None)
         profile_file.unlink()
         r = write_call(section_write, "tw", agent_id="w", agent_type="techdocs-authoring:technical-writer")
         check("technical-writer's own write takes the lite route", denied(r) and "Lite route" in text(r) and "Full route" not in text(r))
@@ -824,8 +825,15 @@ def _self_test() -> int:
                                  "Do not update the README.")):
             for agent in ("Explore", "general-purpose"):
                 check(f"{ask!r} for {agent} is not document work", launch({"prompt": ask, "subagent_type": agent}, f"neg{i}{agent}") is None)
-        for agent in ("Explore", "Plan", "claude-code-guide", "reader"):
+        for agent in ("Explore", "Plan", "claude-code-guide", "reader", "gitter"):
             check(f"{agent}, which cannot write, is exempt", launch({**brief, "subagent_type": agent}, f"ro-{agent}") is None)
+        check("an agent whose tools hold a whole '*' entry can write", denied(launch({**brief, "subagent_type": "anything"}, "ro-anything")))
+        for i, ask in enumerate(("Document how the deploy works in the README.", "Add a section to the architecture overview about caching.",
+                                 "Write a design doc for the cache layer.", "Write a spec for the importer in docs/importer.md.",
+                                 "Create CONTRIBUTING.md and SECURITY.md for the project.", "Expand the getting started tutorial.")):
+            check(f"{ask!r} is document work", denied(launch({"prompt": ask, "subagent_type": "general-purpose"}, f"pos{i}")))
+        check("a document word in another clause stays unheld, as the README states",
+              launch({"prompt": "The README is out of date. Rewrite it.", "subagent_type": "general-purpose"}, "limit") is None)
 
         # The repository profile, where one exists, names the repository's own template and guides.
         profiled = git_repo(Path(scratch) / "profiled", {
