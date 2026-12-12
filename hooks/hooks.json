@@ -1,5 +1,5 @@
 {
-  "description": "Holds the first short-form write of a session and of each subagent (commit, issue, change request, comment) against its checklist, and Markdown edits, staged Markdown and markdownlint findings to the line-length guidance, from the authoring-reference skill",
+  "description": "Holds the first short-form write of a session and of each subagent (commit, issue, change request, comment) against its checklist, and Markdown edits, staged Markdown and markdownlint findings to the line-length guidance, from the authoring-reference skill; starts each session and subagent with the repository profile's guides",
   "hooks": {
     "PreToolUse": [
       {
@@ -53,6 +53,29 @@
           {
             "type": "command",
             "command": "\"$(command -v python3 || command -v python)\" \"${CLAUDE_PLUGIN_ROOT}/hooks/markdown_lint_gate.py\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$(command -v python3 || command -v python)\" \"${CLAUDE_PLUGIN_ROOT}/hooks/repo_profile.py\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$(command -v python3 || command -v python)\" \"${CLAUDE_PLUGIN_ROOT}/hooks/repo_profile.py\"",
             "timeout": 10
           }
         ]
