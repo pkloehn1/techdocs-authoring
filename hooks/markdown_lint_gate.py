@@ -455,6 +455,27 @@ def staged_findings(cwd: str, references: Path = _REFERENCES, command: str = "")
     )
 
 
+def proposed_text(tool: str, tool_input: dict[str, Any]) -> tuple[str, str] | None:
+    """(before, after) for a Write, Edit or MultiEdit of tool_input's file, or None when an edit cannot apply."""
+    path = Path(str(tool_input.get("file_path", "")))
+    try:
+        before = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+    except (OSError, ValueError):
+        before = ""
+    if tool == "Write":
+        return before, str(tool_input.get("content", ""))
+    edits = tool_input.get("edits") if tool == "MultiEdit" else [tool_input]
+    if not isinstance(edits, list):
+        return None
+    after = before
+    for e in edits:  # MultiEdit applies each edit to the result of the last
+        old, new = (str(e.get(k, "")) for k in ("old_string", "new_string")) if isinstance(e, dict) else ("", "")
+        if not old or old not in after:
+            return None
+        after = after.replace(old, new) if e.get("replace_all") else after.replace(old, new, 1)
+    return before, after
+
+
 def _edit_gate(payload: dict[str, Any], mode: str, references: Path) -> dict[str, Any] | None:
     tool_input = payload.get("tool_input")
     tool = payload.get("tool_name")
@@ -463,22 +484,10 @@ def _edit_gate(payload: dict[str, Any], mode: str, references: Path) -> dict[str
     path = Path(str(tool_input.get("file_path", "")))
     if path.suffix.lower() not in _MD_SUFFIXES:
         return None
-    try:
-        before = path.read_text(encoding="utf-8").replace("\r\n", "\n")
-    except OSError:
-        before = ""
-    if tool == "Write":
-        after = str(tool_input.get("content", ""))
-    else:
-        edits = tool_input.get("edits") if tool == "MultiEdit" else [tool_input]
-        if not isinstance(edits, list):
-            return None
-        after = before
-        for e in edits:  # MultiEdit applies each edit to the result of the last
-            old, new = (str(e.get(k, "")) for k in ("old_string", "new_string")) if isinstance(e, dict) else ("", "")
-            if not old or old not in after:
-                return None
-            after = after.replace(old, new) if e.get("replace_all") else after.replace(old, new, 1)
+    texts = proposed_text(tool, tool_input)
+    if texts is None:
+        return None
+    before, after = texts
     config = find_config(path)
     opts = md013_options(load_config(config)) if config else None
     if opts is None or _INLINE_CONFIG.search(after):

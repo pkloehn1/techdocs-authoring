@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse hook: hold the first short-form write of a session against its checklist.
+"""PreToolUse and SubagentStop hook: hold the first write of each kind against its checklist.
 
 A reminder that arrives with the tool call comes after the text is composed, so
 it can only change the next write, and a paraphrase of a checklist reads as the
@@ -9,8 +9,19 @@ as the reason, so the draft
 is checked before it ships. Later writes of the kind pass with the checklist
 attached. See pkloehn1/techdocs-authoring#7.
 
-The checklists are read from this plugin's own references at call time and
-never restated here, so the gate cannot drift from the skill.
+Writes to Markdown documents and comments in source files take one of two
+routes (pkloehn1/techdocs-authoring#28). A small write takes the lite route:
+the checklist for its kind, once per kind. A new document, a new heading or more
+added prose lines than the profile's threshold takes the full route: the denial
+sends the prose to the technical-writer agent, or to the skill's Full route in
+place, and at SubagentStop a result from that route that does not list each
+step it ran is sent back once. An Agent launch whose brief asks for document
+work and names neither the skill nor technical-writer is denied.
+
+The checklists and the route's steps are read from this plugin's own
+references at call time and never restated here, so the gate cannot drift
+from the skill. Where the repository has a profile, the gate also names the
+repository's own template, commit rules or guides.
 
 Every failure path allows the write: no checklist, no session id, unwritable
 state, or any exception. Blocking without the rules that justify it would only
@@ -31,6 +42,7 @@ import os
 import re
 import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -45,7 +57,39 @@ _SECTIONS: dict[str, tuple[str, str, str]] = {
     "cr": ("change-request description", "templates-and-checklists.md", "Change-request description"),
     "review": ("review comment", "templates-and-checklists.md", "Review comment"),
     "note": ("issue comment", "writing-process.md", "Short, constrained formats"),
+    "comment": ("code comment", "templates-and-checklists.md", "Code comment"),
 }
+
+# Markdown documents, by their path in the repository, first match wins: (state key, label, reference file, heading).
+_DOC_KINDS: tuple[tuple[re.Pattern[str], tuple[str, str, str, str]], ...] = (
+    (re.compile(r"(^|/)(CLAUDE|AGENTS)\.md$|(^|/)\.claude/rules/", re.I),
+     ("agent", "agent instruction file", "docs-for-humans-and-agents.md", "Authoring agent-readable docs")),
+    (re.compile(r"(^|/)README[^/]*$", re.I), ("readme", "README", "templates-and-checklists.md", "README")),
+    (re.compile(r"(^|/)(CHANGELOG|RELEASE[-_ ]?NOTES|RELEASES|HISTORY)[^/]*$", re.I),
+     ("changelog", "changelog", "templates-and-checklists.md", "Release notes")),
+    (re.compile(r"(^|/)(adr|decisions)/|(^|/)adr[-_]?\d", re.I), ("adr", "ADR", "templates-and-checklists.md", "ADR")),
+    (re.compile(r"runbook", re.I), ("runbook", "runbook", "templates-and-checklists.md", "Runbook")),
+    (re.compile(r"tutorial|getting[-_]started", re.I), ("tutorial", "tutorial", "templates-and-checklists.md", "Tutorial")),
+    (re.compile(r"how[-_]?to", re.I), ("howto", "how-to guide", "templates-and-checklists.md", "How-to guide")),
+    (re.compile(r"(^|/)reference", re.I), ("reference", "reference page", "templates-and-checklists.md", "Reference")),
+)
+_DOC_DEFAULT = ("doc", "Markdown document", "writing-process.md", "A pre-publish self-check")
+
+# Source suffixes -> a line that holds a comment. shortcut: a marker inside a string literal counts as a
+# comment; parse per language if that denies real writes.
+_COMMENTS: tuple[tuple[frozenset[str], re.Pattern[str]], ...] = (
+    (frozenset({".py", ".sh", ".bash", ".zsh", ".ps1", ".psm1", ".rb", ".pl", ".r"}), re.compile(r"^\s*(?:#(?!!)|<#)|\s#\s")),
+    (frozenset({".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".c", ".h", ".cc", ".cpp", ".hpp", ".cs", ".java", ".go",
+                ".rs", ".swift", ".kt", ".kts", ".scala", ".php", ".dart"}), re.compile(r"^\s*(?://|/\*|\*)|\s//\s|/\*")),
+    (frozenset({".sql", ".lua", ".hs"}), re.compile(r"^\s*--|\s--\s")),
+)
+
+# A brief asks for document work when it names a document and a writing verb.
+_DOC_ASK = re.compile(r"\b(?:readme|runbook|how-?to|tutorial|adr|changelog|release notes|architecture (?:page|doc|document|overview)"
+                      r"|style guide|guide|documentation|docs)\b", re.IGNORECASE)
+_WRITE_ASK = re.compile(r"\b(?:write|draft|update|edit|add|create|rewrite|revise|document|restructure)\b", re.IGNORECASE)
+_NAMED = re.compile(r"authoring-reference|technical-writer", re.IGNORECASE)
+_STEP = re.compile(r"^\d+\.\s+\*\*([^*]+)\*\*", re.MULTILINE)
 
 # GitLab MCP tool suffixes, enumerated: create_issue_link and the emoji tools
 # carry no prose and must not match a pattern.
@@ -191,15 +235,29 @@ def template_note(kind: str, cwd: str) -> str:
         return ""
 
 
+def _session_key(payload: dict[str, Any]) -> str:
+    """The session, or the subagent within it: a subagent composes its own text; agent_id is absent in the main session."""
+    session, agent = str(payload.get("session_id", "")), str(payload.get("agent_id") or "")
+    return f"{session}__{agent}" if session and agent else session
+
+
+def _state_path(session_id: str, state_dir: Path) -> Path:
+    return state_dir / (re.sub(r"[^A-Za-z0-9_-]", "_", session_id) + ".json")
+
+
+def _seen(session_id: str, state_dir: Path = _STATE_DIR) -> set[str]:
+    try:
+        return set(json.loads(_state_path(session_id, state_dir).read_text(encoding="utf-8"))) if session_id else set()
+    except (OSError, ValueError, TypeError):
+        return set()
+
+
 def first_of_kind(session_id: str, kind: str, state_dir: Path = _STATE_DIR) -> bool:
     """Record *kind* for *session_id*; True only when this is its first write and the record stuck."""
     if not session_id:
         return False
-    path = state_dir / (re.sub(r"[^A-Za-z0-9_-]", "_", session_id) + ".json")
-    try:
-        seen = set(json.loads(path.read_text(encoding="utf-8")))
-    except (OSError, ValueError, TypeError):
-        seen = set()
+    path = _state_path(session_id, state_dir)
+    seen = _seen(session_id, state_dir)
     if kind in seen:
         return False
     try:
@@ -215,6 +273,12 @@ def decide(payload: dict[str, Any], references: Path = _REFERENCES, state_dir: P
     mode = os.environ.get("TECHDOCS_SHORT_FORM_GATE", "").strip().lower()
     tool_name, tool_input = str(payload.get("tool_name", "")), payload.get("tool_input")
     tool_input = tool_input if isinstance(tool_input, dict) else {}
+    if payload.get("hook_event_name") == "SubagentStop":
+        return None if mode == "off" else _steps_check(payload, references, state_dir)
+    if tool_name in {"Write", "Edit", "MultiEdit"}:
+        return None if mode == "off" else _write_gate(payload, tool_name, tool_input, references, state_dir, mode)
+    if tool_name in {"Agent", "Task"}:
+        return None if mode == "off" else _launch_gate(tool_input, mode)
     kind = "" if mode == "off" else artifact_kind(tool_name, tool_input)
     # Markdown written by a shell or a script reaches no edit gate; the commit is the last place to hold it.
     staged, command = "", str(tool_input.get("command", ""))
@@ -232,11 +296,10 @@ def decide(payload: dict[str, Any], references: Path = _REFERENCES, state_dir: P
     checklist = section(filename, heading, references)
     if not checklist:
         return respond(f"Before sending a {label}, check it against its checklist in {_SKILL}.")
-    note = template_note(kind, str(payload.get("cwd", "")))
+    cwd = str(payload.get("cwd", ""))
+    note = _profile_note(kind, cwd) or template_note(kind, cwd)
     prefix = f"{note}\n\n" if note else ""
-    # A subagent composes its own text, so it gets its own first write; agent_id is absent in the main session.
-    session, agent = str(payload.get("session_id", "")), str(payload.get("agent_id") or "")
-    if mode != "remind" and first_of_kind(f"{session}__{agent}" if session and agent else session, kind, state_dir):
+    if mode != "remind" and first_of_kind(_session_key(payload), kind, state_dir):
         hold = True
         return respond(
             f"{prefix}First {label} this session. Check the draft line by line against this checklist "
@@ -244,6 +307,154 @@ def decide(payload: dict[str, Any], references: Path = _REFERENCES, state_dir: P
             f"{label}s pass with the checklist attached.\n\n{checklist}"
         )
     return respond(f"{prefix}{label.capitalize()} checklist ({_SKILL}):\n\n{checklist}")
+
+
+def full_route_steps(references: Path = _REFERENCES) -> list[str]:
+    """The full route's step names, in order, from the skill's own Full route section."""
+    return [m.rstrip(".") for m in _STEP.findall(section("../SKILL.md", "Full route", references))]
+
+
+def _doc_kind(path: Path) -> tuple[str, str, str, str]:
+    """(state key, label, reference file, heading) for a Markdown document, from its path in the repository."""
+    root = next((d for d in path.parents if (d / ".git").exists()), None)
+    rel = path.relative_to(root).as_posix() if root else path.name
+    return next((kind for pattern, kind in _DOC_KINDS if pattern.search(rel)), _DOC_DEFAULT)
+
+
+def _comment_lines(text: str, suffix: str) -> Counter[str]:
+    pattern = next((p for suffixes, p in _COMMENTS if suffix in suffixes), None)
+    return Counter(line.strip() for line in text.splitlines() if pattern and pattern.search(line))
+
+
+def _prose(text: str) -> tuple[Counter[str], Counter[str]]:
+    """(text lines, heading lines) of Markdown, as the line-length gate classifies them."""
+    from markdown_lint_gate import _classify
+
+    lines = text.split("\n")
+    pairs = list(zip(lines, _classify(lines)))
+    return (Counter(line for line, kind in pairs if kind == "text" and line.strip()),
+            Counter(line for line, kind in pairs if kind == "heading" and line.strip()))
+
+
+def _profile_note(kind: str, cwd: str) -> str:
+    """The repository profile's template, commit rules or guides for *kind*, or empty; repo_profile imports this module."""
+    try:
+        from repo_profile import profile_note
+
+        return profile_note(kind, cwd)
+    except Exception:  # noqa: BLE001 -- a profile bug must never block a write
+        return ""
+
+
+def _route_threshold(cwd: str) -> tuple[int, str]:
+    try:
+        from repo_profile import route_threshold
+
+        return route_threshold(cwd)
+    except Exception:  # noqa: BLE001 -- a profile bug must never block a write
+        return 10, "the plugin's default"
+
+
+def _write_gate(payload: dict[str, Any], tool: str, tool_input: dict[str, Any], references: Path, state_dir: Path, mode: str) -> dict[str, Any] | None:
+    """Hold a Markdown document or code-comment write on its route: lite inline, full by step-in."""
+    from markdown_lint_gate import proposed_text
+
+    path = Path(str(tool_input.get("file_path", "")))
+    suffix, markdown = path.suffix.lower(), path.suffix.lower() in (".md", ".markdown")
+    texts = proposed_text(tool, tool_input) if markdown or any(suffix in s for s, _ in _COMMENTS) else None
+    if texts is None:
+        return None
+    before, after = texts
+    cwd = str(path.parent)  # the profile of the repository written to, not the session's
+    if markdown:
+        key, label, filename, heading = _doc_kind(path)
+        (text_after, heads_after), (text_before, heads_before) = _prose(after), _prose(before)
+        prose, headings = list((text_after - text_before).elements()), list((heads_after - heads_before).elements())
+        if not prose and not headings:
+            return None
+        threshold, source = _route_threshold(cwd)
+        if "technical-writer" in str(payload.get("agent_type", "")):
+            route, why = "lite", "the technical-writer agent is itself the full route"
+        elif not before and not path.exists():
+            route, why = "full", "it writes a new document"
+        elif headings:
+            route, why = "full", f"it adds the heading {headings[0].strip()!r}"
+        elif len(prose) > threshold:
+            route, why = "full", f"it adds {len(prose)} prose lines, over the threshold of {threshold} set in {source}"
+        else:
+            route, why = "lite", f"it adds {len(prose)} prose lines and no heading, within the threshold of {threshold} set in {source}"
+    elif _comment_lines(after, suffix) - _comment_lines(before, suffix):
+        key, label, filename, heading = "comment", *_SECTIONS["comment"]
+        route, why = "lite", "it adds or changes a code comment"
+    else:
+        return None
+    checklist = section(filename, heading, references)
+    if not checklist:
+        return _context(f"Before writing this {label}, check it against its checklist in {_SKILL}.")
+    note = _profile_note(key, cwd)
+    body = f"{note}\n\n{checklist}" if note else checklist
+    session = _session_key(payload)
+    first = mode != "remind" and first_of_kind(session, f"{route}:{key}", state_dir)
+    if route == "full" and first:
+        first_of_kind(session, f"lite:{key}", state_dir)  # the denial carries the checklist too
+    if not first:
+        return _context(f"{route.capitalize()} route for this {label}: {why}. Checklist ({_SKILL}):\n\n{body}")
+    if route == "lite":
+        return _deny(f"Lite route for this {label}: {why}. First {label} write this session. Check the draft line by line "
+                     f"against this checklist from {_SKILL}, revise every line it fails, then send the call again. Later "
+                     f"{label} writes pass with the checklist attached.\n\n{body}")
+    steps = ", ".join(full_route_steps(references)) or "the steps in SKILL.md"
+    return _deny(f"Full route for this {label}: {why}. Hand the prose to the technical-writer agent. A subagent, which cannot "
+                 f"launch one, runs the full route from {_SKILL} (SKILL.md, Full route) in place and keeps its code work: {steps}. "
+                 f"Either way the result ends with a 'Steps run:' line per step. Then send the call again.\n\n{body}")
+
+
+def _launch_gate(tool_input: dict[str, Any], mode: str) -> dict[str, Any] | None:
+    """Answer a launch whose brief asks for document work and names neither the skill nor technical-writer."""
+    brief = " ".join(str(tool_input.get(k, "")) for k in ("description", "prompt"))
+    if _NAMED.search(f"{brief} {tool_input.get('subagent_type', '')}") or not (_DOC_ASK.search(brief) and _WRITE_ASK.search(brief)):
+        return None
+    reason = (f"This brief asks for document work and names neither the {_SKILL} skill nor the technical-writer agent, so the "
+              "subagent would write without the plugin. Launch technical-writer for the prose, or name the skill in the brief. "
+              "A unit that pairs a document with the tests that enforce it stays in one general agent: name the skill, and "
+              "that agent takes the full route for the prose and keeps the code work.")
+    return _context(reason) if mode == "remind" else _deny(reason)
+
+
+def _last_assistant_text(transcript: Any) -> str:
+    """The last assistant text in a subagent's JSONL transcript, or empty."""
+    text = ""
+    try:
+        for line in Path(str(transcript)).read_text(encoding="utf-8").splitlines():
+            entry = json.loads(line) if line.strip() else {}
+            message = entry.get("message") if isinstance(entry, dict) and entry.get("type") == "assistant" else None
+            content = message.get("content") if isinstance(message, dict) else None
+            parts = [c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text"] if isinstance(content, list) else []
+            text = "\n".join(parts) or text
+    except (OSError, ValueError, TypeError):
+        return ""
+    return text
+
+
+def _steps_check(payload: dict[str, Any], references: Path, state_dir: Path) -> dict[str, Any] | None:
+    """Send back, once, a full-route result that does not list each step that ran."""
+    if payload.get("stop_hook_active"):
+        return None
+    seen = _seen(_session_key(payload), state_dir)
+    wrote = "technical-writer" in str(payload.get("agent_type", "")) and any(k.startswith(("lite:", "full:")) and k != "lite:comment" for k in seen)
+    if not wrote and not any(k.startswith("full:") for k in seen):
+        return None
+    steps = full_route_steps(references)
+    message = str(payload.get("last_assistant_message") or "") or _last_assistant_text(payload.get("agent_transcript_path"))
+    if not steps or not message:
+        return None
+    tail = message.lower().rpartition("steps run")[2] if "steps run" in message.lower() else ""
+    missing = [s for s in steps if not re.search(rf"^\s*[-*]\s*{re.escape(s.lower())}\b", tail, re.MULTILINE)]
+    if not missing:
+        return None
+    block = "\n".join(f"- {s}: <what it did, or why it was skipped>" for s in steps)
+    return {"decision": "block", "reason": f"This result took the full route but does not list each step that ran; missing: "
+                                           f"{', '.join(missing)}. End it with:\n\nSteps run:\n{block}"}
 
 
 def _staged_markdown(cwd: str, references: Path, command: str) -> str:
@@ -437,6 +648,95 @@ def _self_test() -> int:
         blocked = Path(scratch) / "file"
         blocked.write_text("", encoding="utf-8")
         check("unwritable state never denies", not first_of_kind("s10", "commit", blocked))
+
+        # Document and comment writes, and the routes they take.
+        docs = Path(scratch) / "docs-repo"
+        (docs / ".git").mkdir(parents=True)
+        readme = docs / "README.md"
+        readme.write_text("# Tool\n\nWhat it does.\n", encoding="utf-8")
+
+        def write_call(tool_input: dict[str, Any], session: str, tool: str = "Write", **extra: str) -> Any:
+            payload = {"tool_name": tool, "tool_input": tool_input, "session_id": session, "cwd": str(docs), **extra}
+            return decide(payload, _REFERENCES, state)
+
+        section_write = {"file_path": str(readme), "content": "# Tool\n\nWhat it does.\n\n## Usage\n\nRun the tool with one argument.\n"}
+        r = write_call(section_write, "w1")
+        check("a Write adding a prose section is denied with the README checklist", denied(r) and "Prerequisites are explicit" in text(r))
+        check("the same Write passes on retry", not denied(write_call(section_write, "w1")))
+        r = write_call(section_write, "w1", agent_id="sub1")
+        check("a subagent's same Write is denied once for that subagent", denied(r) and "Prerequisites are explicit" in text(r))
+        check("the subagent's retry passes", not denied(write_call(section_write, "w1", agent_id="sub1")))
+
+        source = docs / "tool.py"
+        source.write_text("def run():\n    return 1\n", encoding="utf-8")
+        comment_edit = {"file_path": str(source), "old_string": "    return 1", "new_string": "    # The caller reads 1 as success.\n    return 1"}
+        r = write_call(comment_edit, "c1", tool="Edit")
+        check("an Edit adding a source comment is denied with the code-comment checklist",
+              denied(r) and "A paraphrase of the code is deleted" in text(r))
+        check("the comment Edit passes on retry", not denied(write_call(comment_edit, "c1", tool="Edit")))
+        plain_edit = {"file_path": str(source), "old_string": "return 1", "new_string": "return 2"}
+        check("an Edit that adds no comment is silent", write_call(plain_edit, "c2", tool="Edit") is None)
+
+        small = {"file_path": str(readme), "old_string": "What it does.", "new_string": "What it does.\nIt reads one file.\nIt writes one report."}
+        r = write_call(small, "t1", tool="Edit")
+        check("a write below the threshold takes the lite route", denied(r) and "Lite route" in text(r) and "technical-writer" not in text(r))
+        big = {"file_path": str(readme), "old_string": "What it does.", "new_string": "\n".join(f"Line {i} of the new text." for i in range(12))}
+        r = write_call(big, "t2", tool="Edit")
+        check("a write above the threshold is told to take the full route", denied(r) and "Full route" in text(r) and "technical-writer" in text(r))
+        profile_file = docs / ".techdocs-profile.json"
+        profile_file.write_text(json.dumps({"version": 1, "level": "open-source", "route_threshold": 1}), encoding="utf-8")
+        r = write_call(small, "t3", tool="Edit")
+        check("the threshold is read from the repository profile", "Full route" in text(r) and ".techdocs-profile.json" in text(r))
+        profile_file.unlink()
+        r = write_call(section_write, "tw", agent_id="w", agent_type="techdocs-authoring:technical-writer")
+        check("technical-writer's own write takes the lite route", "Lite route" in text(r))
+
+        steps = full_route_steps()
+        check("the live Full route section lists six steps", len(steps) == 6)
+        stop = {"hook_event_name": "SubagentStop", "session_id": "w1", "agent_id": "sub1", "agent_type": "general-purpose"}
+        r = decide({**stop, "last_assistant_message": "Done."}, _REFERENCES, state)
+        check("a full-route result without its steps is sent back naming each",
+              bool(r) and r.get("decision") == "block" and all(s in r.get("reason", "") for s in steps))
+        listed = "Done.\n\nSteps run:\n" + "\n".join(f"- {s}: ran" for s in steps)
+        check("a full-route result that lists each step passes", decide({**stop, "last_assistant_message": listed}, _REFERENCES, state) is None)
+        check("a subagent that took no full route is not checked",
+              decide({**stop, "agent_id": "other", "last_assistant_message": "Done."}, _REFERENCES, state) is None)
+
+        brief = {"description": "Draft runbook", "prompt": "Write the deployment runbook for the service.", "subagent_type": "general-purpose"}
+        r = run("Agent", brief, session="ag")
+        check("a document brief naming neither the skill nor technical-writer is denied", denied(r) and "technical-writer" in text(r))
+        for ask in ("Update the README install section.", "Draft a style guide for shell scripts.", "Write the architecture page for the parser."):
+            check(f"{ask!r} is document work", denied(run("Agent", {"prompt": ask}, session="ag")))
+        named = {**brief, "prompt": brief["prompt"] + " Use the techdocs-authoring:authoring-reference skill."}
+        check("a launch that names the skill passes", run("Agent", named, session="ag") is None)
+        check("a launch of technical-writer passes", run("Agent", {**brief, "subagent_type": "techdocs-authoring:technical-writer"}, session="ag") is None)
+        check("a code brief is silent", run("Agent", {"prompt": "Fix the parser bug in tool.py."}, session="ag") is None)
+
+        # The repository profile, where one exists, names the repository's own template and guides.
+        profiled = Path(scratch) / "profiled"
+        (profiled / ".git").mkdir(parents=True)
+        (profiled / ".techdocs-profile.json").write_text(json.dumps({
+            "version": 1, "level": "open-source",
+            "inputs": [{"input": "issue template", "path": ".github/ISSUE_TEMPLATE/feature.md", "headings": ["Goal", "Acceptance"]}],
+            "guides": [{"path": "docs/python-style-guide.md", "group": "govern", "topic": "python"}],
+        }), encoding="utf-8")
+        r = decide({"tool_name": gl + "create_issue", "tool_input": {"title": "t"}, "session_id": "pt", "cwd": str(profiled)}, _REFERENCES, state)
+        check("the issue gate names the profile's issue template sections", denied(r) and "feature.md defines: Goal, Acceptance" in text(r))
+        (profiled / "notes.md").write_text("# Notes\n", encoding="utf-8")
+        r = decide({"tool_name": "Write", "tool_input": {"file_path": str(profiled / "notes.md"), "content": "# Notes\n\nOne line.\n"},
+                    "session_id": "pt", "cwd": str(profiled)}, _REFERENCES, state)
+        check("a document gate cites the profile's guides and the precedence",
+              "docs/python-style-guide.md" in text(r) and "repository's rule wins" in text(r))
+
+        config = json.loads((Path(__file__).resolve().parent / "hooks.json").read_text(encoding="utf-8"))
+
+        def routed(event: str, tool: str = "") -> bool:
+            return any("short_form_gate.py" in h["command"] and re.search(m.get("matcher", ""), tool)
+                       for m in config["hooks"].get(event, []) for h in m["hooks"])
+
+        check("hooks.json routes Write, Edit, MultiEdit, Agent and Task here",
+              all(routed("PreToolUse", t) for t in ("Write", "Edit", "MultiEdit", "Agent", "Task")))
+        check("hooks.json routes SubagentStop here", routed("SubagentStop"))
 
         os.environ["TECHDOCS_SHORT_FORM_GATE"] = "remind"
         reminded = run("Bash", commit, session="s11")

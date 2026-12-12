@@ -1,9 +1,9 @@
 {
-  "description": "Holds the first short-form write of a session and of each subagent (commit, issue, change request, comment) against its checklist, and Markdown edits, staged Markdown and markdownlint findings to the line-length guidance, from the authoring-reference skill; starts each session and subagent with the repository profile's guides",
+  "description": "Holds the first short-form write of a session and of each subagent (commit, issue, change request, comment), each Markdown document and code-comment write on a lite or full route, and each document brief that names neither the skill nor technical-writer, against the authoring-reference skill; holds Markdown edits, staged Markdown and markdownlint findings to the line-length guidance; and starts each session and subagent with the repository profile's guides",
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "^(Bash|PowerShell|mcp__.*gitlab.*__.*)$",
+        "matcher": "^(Bash|PowerShell|Write|Edit|MultiEdit|Agent|Task|mcp__.*gitlab.*__.*)$",
         "hooks": [
           {
             "type": "command",
@@ -76,6 +76,17 @@
           {
             "type": "command",
             "command": "\"$(command -v python3 || command -v python)\" \"${CLAUDE_PLUGIN_ROOT}/hooks/repo_profile.py\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$(command -v python3 || command -v python)\" \"${CLAUDE_PLUGIN_ROOT}/hooks/short_form_gate.py\"",
             "timeout": 10
           }
         ]
