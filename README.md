@@ -77,21 +77,25 @@ The same setting governs the [document and comment writes](#document-and-comment
 
 ## Document and comment writes
 
-The short-form gate also holds every other write the reference governs: long-form edits to Markdown documents, comments in source files, and document work delegated to a subagent. Each takes one of two routes, in the main session and in each subagent.
+The short-form gate also holds every other write the reference governs: long-form edits to Markdown documents, comments in source files, and document work delegated to a subagent. Each write takes one of two routes, in the main session and in each subagent.
 
-| Write | Route | What happens |
+| Trigger | Route | What happens |
 | --- | --- | --- |
 | `Write`, `Edit` or `MultiEdit` of a `.md` or `.markdown` file that adds prose lines, within the threshold and with no new heading | Lite | The first such write of the document's kind is denied with that kind's checklist; later ones pass with it attached |
 | The same, when it writes a new document, adds a heading, or adds more prose lines than the threshold | Full | The first such write of the kind is denied with the instruction to hand the prose to the `technical-writer` agent, or, in a subagent, to run the skill's [Full route](skills/authoring-reference/SKILL.md#full-route) in place, plus the checklist |
 | `Write`, `Edit` or `MultiEdit` of a source file that adds or changes a comment | Lite | The first one is denied with the code-comment checklist |
-| `Agent` or `Task` launch whose brief asks for a README, guide, runbook, architecture page or other document, and names neither `authoring-reference` nor `technical-writer` | Before either | Denied with the instruction to name one, every time |
+| `Agent` launch whose brief asks for document work and names neither `authoring-reference` nor `technical-writer` | Not a write; it picks the route | The first one in a session is denied with the instruction to name one; later ones pass with the instruction attached |
 | A subagent ends after taking the full route, or `technical-writer` ends after writing a document | Full | Sent back once when its result does not end with a `Steps run:` line for each step: Classify, Template, Draft, Edit, Check, Lint |
+
+Only the repository's own files are held: a write outside any git repository, to a path git ignores, or to a file the profile's exclusions or the built-in ones (fixtures, generated reports, vendored files, tool-owned files, corpora) cover passes silently. Plan, memory and scratch files therefore pass.
+
+A brief asks for document work when a writing verb (write, draft, update, edit, add, create, rewrite, revise, document, restructure) governs a document word (README, runbook, how-to, tutorial, ADR, changelog, release notes, architecture page, style guide, guide, documentation, docs) within three words in the same clause, and is not negated. Agent types that cannot write pass: `Explore`, `Plan`, `claude-code-guide`, and an agent whose definition in the repository's or your `.claude/agents/` lists tools without `Write` or `Edit`.
 
 The gate names the route it chose and why. The document's kind comes from its path: README, changelog, ADR, runbook, tutorial, how-to guide, reference page, agent instruction file (`CLAUDE.md`, `AGENTS.md`, `.claude/rules/`), or any other Markdown document, which gets the writing process's pre-publish self-check. A write by `technical-writer` itself takes the lite route, since that agent is the full route.
 
-The threshold is 10 added prose lines, or the `route_threshold` the repository profile sets. Where the profile names guides, each denial names them beside the checklist; the repository's rule wins where it is stricter. A unit that pairs a document with the tests that enforce it stays in one general agent: the brief names the skill, and the agent takes the full route for the prose and keeps the code work.
+The threshold is 10 added prose lines, or a lower `route_threshold` the repository profile sets; a higher one is refused, and the gate names the refusal and applies 10. Where the profile names guides, each denial names them beside the checklist; the repository's rule wins where it is stricter. A unit that pairs a document with the tests that enforce it stays in one general agent: the brief names the skill, and the agent takes the full route for the prose and keeps the code work.
 
-Comments are found by line shape: `#` in Python, shell, PowerShell, Ruby, Perl and R; `//`, `/*` and `*` in the C family, JavaScript, TypeScript, Java, Go, Rust, Swift, Kotlin, Scala, PHP and Dart; `--` in SQL, Lua and Haskell. A marker inside a string literal counts as a comment. A once-per-kind hold means later writes of the kind in the same session are not checked again, as for the short-form writes.
+Comments are found by line shape: `#` in Python, shell, PowerShell, Ruby, Perl and R; `//`, `/*` and `*` in the C family, JavaScript, TypeScript, Java, Go, Rust, Swift, Kotlin, Scala, PHP and Dart; `--` in SQL, Lua and Haskell. A marker after code counts only where the quotes before it are balanced, so an escaped quote, an apostrophe inside a string, a multi-line string or a regular-expression literal can still be misread. A once-per-kind hold means later writes of the kind in the same session are not checked again, as for the short-form writes.
 
 ## Markdown line-length gate
 
@@ -151,8 +155,8 @@ The plugin's default guidance applies in every repository. The profile, `.techdo
 
 | Command | What it does |
 | --- | --- |
-| `/techdocs-authoring:init` | Searches the repository and previews the profile. Writes nothing to the repository; the preview is kept in the system temp directory (`techdocs-authoring-gate/`) for init-confirm. Options: `--level`, `--group-level GROUP=LEVEL`, `--exclude GLOB`, `--shared NAME=SOURCE`, each repeatable but the first |
-| `/techdocs-authoring:init-confirm` | Writes exactly the previewed profile. Only you run it, by typing it. It never overwrites an existing profile and refuses where git ignores the path |
+| `/techdocs-authoring:init` | Searches the repository and previews the profile. Writes nothing to the repository; the preview is kept, per repository, in the plugin's own data folder (`${CLAUDE_PLUGIN_DATA}`) for init-confirm. Options: `--level`, `--group-level GROUP=LEVEL`, `--exclude GLOB`, `--shared NAME=SOURCE`, each repeatable but the first |
+| `/techdocs-authoring:init-confirm` | Validates the previewed profile again and writes exactly it. Only you run it, by typing it. It never overwrites an existing profile, never writes through a symlink, and refuses where git ignores the path |
 | `/techdocs-authoring:audit guides` | The guide audit: guides on one topic in more than one place, guides the profile lists that no longer exist, and guides found that the profile does not list. Changes nothing |
 | `/techdocs-authoring:audit suite` | The six-step audit of every in-scope document against the profile's level, ending in a work list. Changes no document |
 
@@ -164,7 +168,7 @@ Each session and each subagent starts with the profile's guides and the preceden
 | --- | --- |
 | `level` | The rigor level, given with `--level` or inferred from a licence file, a contribution guide and a security policy, and confirmed |
 | `group_levels` | Groups raised above `level`, for example `{"assure": "open-source"}`. A group cannot be set below it |
-| `route_threshold` | Added prose lines above which a document write takes the full route; 10 by default |
+| `route_threshold` | Added prose lines above which a document write takes the full route; 10 by default, and a repository can only lower it |
 | `inputs` | The settings that enforce a rule, each with its path and parsed settings or headings: markdownlint configs and their rules (found the way MegaLinter and markdownlint-cli2 find them), `.markdownlintignore`, `.editorconfig` sections for Markdown, Vale and cspell configs, the Markdown linters MegaLinter enables, issue and change-request templates, document templates, commit types from `release-please-config.json`, commit-message lint config and template, CODEOWNERS, and `.lastmile.json` |
 | `guides` | Each guide and instruction file, recorded once with its group: `*style-guide*`, `*standards*` and `CONTRIBUTING*` Markdown files, Markdown files an instruction file links to (group govern), and `CLAUDE.md`, `AGENTS.md`, `.claude/rules/`, `.github/copilot-instructions.md` and `.github/instructions/` (group agent) |
 | `shared_guides` | Guides the repository follows from a shared, versioned source outside it, by file name and source. The audit reports a local copy of one as a duplicate |
@@ -202,7 +206,7 @@ The `open-source` level requires these kinds, each satisfied by a file at the re
 Each section of each in-scope document is coded with a group (Orient, Design, Operate, Record, Assure, Govern, Plan, History, Agent) and a Diataxis mode, or `none` for instruction files. The scheme and the record format are in [`commands/audit.md`](commands/audit.md). The steps, each with a fixed output:
 
 1. **Scope.** Exclusions applied; what is in, what is out and why.
-2. **Inventory by section.** A group, a kind and a mode per section; a page whose sections carry two modes is reported as mixed.
+2. **Inventory by section.** A group, a kind and a mode per section; a page with a section whose mode does not normally pair with its group is reported as mixed.
 3. **Verify.** Stated facts, controls and commands checked against the code and config.
 4. **Compare.** Overlap, overstep, gap and excess.
 5. **Decide.** Exactly one disposition per finding: keep, correct, replace with a link, delete, move, merge, split or write. Each names the skeleton and checklist its follow-up write uses.
@@ -264,13 +268,22 @@ place of them.
 - The hooks and commands run locally with the standard library only and make no network
   calls. The gates read the tool call and this plugin's reference files. The
   short-form gate also reads your repository's issue and merge-request
-  templates, the repository profile, the file a `Write` or `Edit` changes, and a subagent's transcript when it ends, and writes one small file per session and per subagent under the
+  templates, the repository profile, the file a `Write` or `Edit` changes, the
+  definition of an agent a brief launches, and the last message a subagent
+  ends with; it runs `git check-ignore` on the file a `Write` or `Edit`
+  changes, and writes one small file per session and per subagent under the
   system temp directory (`techdocs-authoring-gate/`). The Markdown line-length
   gate also reads the Markdown file being edited and your repository's
   markdownlint and MegaLinter configs, and writes nothing. On `git commit` it
   runs read-only `git` commands (`rev-parse`, `diff`, `ls-files`, `show`) and
-  reads the work tree to find the Markdown the commit would record. The start hook reads only the profile.
-- The commands read tracked files through read-only `git` commands (`rev-parse`, `ls-files`, `check-ignore`). `init` writes its preview under the system temp directory; `init-confirm` writes `.techdocs-profile.json`; `audit suite` writes only `.techdocs-audit/`, which git ignores.
+  reads the work tree to find the Markdown the commit would record. The start
+  hook reads the profile and runs `git ls-files`, so only tracked guides reach
+  the session.
+- The commands read tracked files through read-only `git` commands
+  (`rev-parse`, `ls-files`, `check-ignore`). `init` writes its preview to the
+  plugin's data folder; `init-confirm` writes `.techdocs-profile.json`;
+  `audit suite` writes only `.techdocs-audit/`, which git ignores, and refuses
+  that folder when it is a symlink or holds tracked files.
 
 ## Versioning
 

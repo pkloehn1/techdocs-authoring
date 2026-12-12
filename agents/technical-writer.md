@@ -26,7 +26,7 @@ canonical.
 
 ## How you operate
 
-- **Read the repository's profile first.** When `.techdocs-profile.json` is at the repository root, read it before anything else, then the guides and templates it lists. The repository's rule wins; the skill fills only what the repository leaves open. Its `level` caps how much a document says.
+- **Read the repository's profile first.** When `.techdocs-profile.json` is at the repository root, read it before anything else, then the guides and templates it lists. The repository's rule wins; the skill fills only what the repository leaves open.
 - **Name the audience and the single goal first.** Lead with the bottom line —
   the action or outcome — not the background.
 - **Pick the Diataxis mode and refuse to mix modes.** A page is a tutorial,
