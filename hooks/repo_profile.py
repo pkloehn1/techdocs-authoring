@@ -8,8 +8,8 @@ all. See pkloehn1/techdocs-authoring#29.
 
 Run by the plugin's commands, from the repository::
 
-    repo_profile.py init [--level L] [--group-level GROUP=L] [--exclude GLOB] [--shared NAME=SOURCE]
-    repo_profile.py init-confirm
+    repo_profile.py init --data DIR [--level L] [--group-level GROUP=L] [--exclude GLOB] [--shared NAME=SOURCE]
+    repo_profile.py init-confirm --data DIR
     repo_profile.py audit guides | scan | record FILE | report
 
 With no arguments it answers a SessionStart or SubagentStart hook on stdin
@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import posixpath
 import re
 import subprocess
@@ -41,7 +42,7 @@ from pathlib import Path
 from typing import Any
 
 from markdown_lint_gate import _MEGALINTER_CONFIGS, _NATIVE_CONFIGS, find_config, load_config
-from short_form_gate import _STATE_DIR, _TEMPLATES, _headings, section
+from short_form_gate import _TEMPLATES, _headings, repo_root, section, template_sentence
 
 PROFILE = ".techdocs-profile.json"
 AUDIT_DIR = ".techdocs-audit"
@@ -54,6 +55,12 @@ PRECEDENCE = "Precedence: the repository's rule wins; the plugin's default fills
 LEVELS = ("private-single-operator", "shared-single-operator", "open-source")
 GROUPS = ("orient", "design", "operate", "record", "assure", "govern", "plan", "history", "agent")
 MODES = ("tutorial", "how-to", "reference", "explanation", "none")
+# The modes each group normally takes (issue #29's scheme table); `none` pairs with any group.
+NORMAL_MODES = {
+    "orient": {"how-to", "reference"}, "design": {"explanation", "reference"}, "operate": {"how-to", "tutorial"},
+    "record": {"reference"}, "assure": {"reference", "how-to"}, "govern": {"reference", "how-to"},
+    "plan": {"reference", "explanation"}, "history": {"reference"}, "agent": set(),
+}
 # Smallest change first: the work list's order.
 DISPOSITIONS = ("keep", "correct", "replace with a link", "delete", "move", "merge", "split", "write")
 FINDING_TYPES = ("overlap", "overstep", "gap", "excess", "mixed", "duplicate", "incorrect")
@@ -123,9 +130,9 @@ def _matches(path: str, pattern: str) -> bool:
     return bool(_glob(pattern).match(path if "/" in pattern else path.rsplit("/", 1)[-1]))
 
 
-def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+def _git(root: Path, *args: str, timeout: float = 30) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, encoding="utf-8",
-                          errors="replace", timeout=30, check=False)
+                          errors="replace", timeout=timeout, check=False)
 
 
 def tracked(root: Path) -> list[str]:
@@ -133,32 +140,90 @@ def tracked(root: Path) -> list[str]:
     return sorted(p for p in _git(root, "ls-files", "-z").stdout.split("\0") if p)
 
 
+def _inside(root: Path, rel: str) -> Path | None:
+    """*rel* under *root*, or None when it is absolute or resolves outside the repository."""
+    if not rel or rel.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", rel):
+        return None
+    path = (root / rel).resolve()
+    return path if path == root.resolve() or root.resolve() in path.parents else None
+
+
 def _read(root: Path, rel: str) -> str:
+    path = _inside(root, rel)
     try:
-        return (root / rel).read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+        return path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n") if path else ""
     except OSError:
         return ""
 
 
-def _root_of(cwd: str) -> Path | None:
-    start = Path(cwd) if cwd else None
-    return next((d for d in (start, *start.parents) if (d / ".git").exists()), None) if start else None
+def _text(value: Any, field: str, cap: int = 200) -> None:
+    """Refuse anything but one line of plain text: profile values reach every session's context."""
+    if not isinstance(value, str) or not value or len(value) > cap or re.search(r"[\x00-\x1f\x7f]", value):
+        raise ValueError(f"{PROFILE}: each {field} must be plain text of 1 to {cap} characters on one line.")
 
 
-def validate(profile: dict[str, Any]) -> None:
-    """Refuse a level that is not built, and a group level below the repository's; ValueError names why."""
+def _relative(value: Any, field: str, root: Path | None) -> None:
+    _text(value, field, 300)
+    outside = value.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", value) or "\\" in value or ".." in value.split("/")
+    if outside or (root is not None and _inside(root, value) is None):
+        raise ValueError(f"{PROFILE}: {field} {value!r} must be a path inside the repository, relative to its root.")
+
+
+def _objects(profile: dict[str, Any], key: str) -> list[dict[str, Any]]:
+    value = profile.get(key, [])
+    if not isinstance(value, list) or not all(isinstance(v, dict) for v in value):
+        raise ValueError(f"{PROFILE}: {key} must be a list of objects.")
+    return value
+
+
+def validate(profile: Any, root: Path | None = None) -> None:
+    """Refuse a profile whose level is not built, whose threshold is looser than the default, or whose shape is wrong."""
+    if not isinstance(profile, dict):
+        raise ValueError(f"{PROFILE} is not a JSON object.")
     built = ", ".join(LEVELS)
     level = profile.get("level")
     if level not in LEVELS:
         what = "is an extension point and is not built" if level in ("organization", "regulated") else "is not a built level"
         raise ValueError(f"Level {level!r} {what}. Built levels: {built}.")
-    for group, raised in (profile.get("group_levels") or {}).items():
+    group_levels = profile.get("group_levels") or {}
+    if not isinstance(group_levels, dict):
+        raise ValueError(f"{PROFILE}: group_levels must be an object that maps a group to a level.")
+    for group, raised in group_levels.items():
         if group not in GROUPS:
             raise ValueError(f"Group {group!r} is not one of: {', '.join(GROUPS)}.")
         if raised not in LEVELS:
             raise ValueError(f"Level {raised!r} for {group} is not built. Built levels: {built}.")
         if LEVELS.index(raised) < LEVELS.index(level):
             raise ValueError(f"Level {raised} for {group} is below the repository's level {level}; a group's level can only be raised.")
+    threshold = profile.get("route_threshold", DEFAULT_ROUTE_THRESHOLD)
+    if not isinstance(threshold, int) or isinstance(threshold, bool) or threshold < 0:
+        raise ValueError(f"{PROFILE}: route_threshold must be a whole number of prose lines.")
+    if threshold > DEFAULT_ROUTE_THRESHOLD:
+        raise ValueError(f"{PROFILE}: route_threshold {threshold} is above the plugin's default of {DEFAULT_ROUTE_THRESHOLD}; "
+                         "a repository can only lower it.")
+    for guide in _objects(profile, "guides"):
+        _relative(guide.get("path"), "guides path", root)
+        if guide.get("group") not in ("govern", "agent"):
+            raise ValueError(f"{PROFILE}: a guide's group is govern or agent.")
+    for shared in _objects(profile, "shared_guides"):
+        _text(shared.get("name"), "shared_guides name", 120)
+        _text(shared.get("source"), "shared_guides source", 120)
+    for entry in _objects(profile, "inputs"):
+        _text(entry.get("input"), "inputs label", 60)
+        _relative(entry.get("path"), "inputs path", root)
+        for key in ("headings", "types"):
+            if not isinstance(entry.get(key, []), list):
+                raise ValueError(f"{PROFILE}: an input's {key} must be a list.")
+            for value in entry.get(key, []):
+                _text(value, f"inputs {key[:-1]}")
+    for conflict in _objects(profile, "conflicts"):
+        for path in conflict.get("paths", []) if isinstance(conflict.get("paths"), list) else [None]:
+            _relative(path, "conflicts path", root)
+    exclude = profile.get("exclude", [])
+    if not isinstance(exclude, list):
+        raise ValueError(f"{PROFILE}: exclude must be a list of globs.")
+    for pattern in exclude:
+        _text(pattern, "exclude glob")
 
 
 def exclusion(root: Path, path: str, globs: list[str]) -> str:
@@ -202,8 +267,9 @@ def _links(root: Path, path: str) -> list[tuple[str, str]]:
         target = raw.split("#", 1)[0]
         if not target or "://" in target or target.startswith("mailto:"):
             continue
-        resolved = target.lstrip("/") if target.startswith("/") else posixpath.join(posixpath.dirname(path), target)
-        out.append((raw, posixpath.normpath(resolved)))
+        resolved = posixpath.normpath(target.lstrip("/") if target.startswith("/") else posixpath.join(posixpath.dirname(path), target))
+        if resolved != ".." and not resolved.startswith("../"):  # a link out of the repository is not this audit's to check
+            out.append((raw, resolved))
     return out
 
 
@@ -258,9 +324,10 @@ def find_inputs(root: Path, files: list[str]) -> list[dict[str, Any]]:
     tracked_set, out = set(files), []
     configs = {p for p in files if p.rsplit("/", 1)[-1] in _NATIVE_CONFIGS}
     governing = find_config(root / "README.md")  # the config MegaLinter or markdownlint-cli2 applies at the root
-    if governing:
-        rel = governing.resolve().relative_to(root.resolve()).as_posix()
-        configs |= {rel} & tracked_set
+    try:  # a rules path outside the repository is not a tracked file, so it is not a profile input
+        configs |= {governing.resolve().relative_to(root.resolve()).as_posix()} & tracked_set if governing else set()
+    except ValueError:
+        pass
     for path in sorted(configs):
         try:
             settings = load_config(root / path)
@@ -332,16 +399,30 @@ def build_profile(root: Path, level: str | None = None, group_levels: dict[str, 
     return profile, excluded, why
 
 
-def _pending(root: Path, state_dir: Path) -> Path:
-    return state_dir / f"init-{hashlib.sha256(str(root.resolve()).encode()).hexdigest()[:16]}.json"
+def _pending(root: Path, data_dir: Path | None) -> Path:
+    """The preview file for *root* in the plugin's per-user data folder; ValueError when that folder was not passed."""
+    if data_dir is None or not str(data_dir).strip() or "$" in str(data_dir):
+        raise ValueError("The plugin's data folder (CLAUDE_PLUGIN_DATA) was not passed, so init has no private place to keep "
+                         "the preview. Run it as /techdocs-authoring:init or :init-confirm, which pass it.")
+    return Path(data_dir) / "init-previews" / f"{hashlib.sha256(str(root.resolve()).encode()).hexdigest()[:16]}.json"
 
 
-def preview(root: Path, state_dir: Path = _STATE_DIR, **options: Any) -> str:
-    """The profile init-confirm would write, kept outside the repository so init-confirm writes exactly it."""
+def _create(path: Path, text: str) -> None:
+    """Write *text* to a new file at *path*: refuse an existing file or symlink rather than write through it."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    with os.fdopen(os.open(path, flags, 0o600), "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(text)
+
+
+def preview(root: Path, data_dir: Path | None, **options: Any) -> str:
+    """The profile init-confirm would write, kept in the plugin's data folder so init-confirm writes exactly it."""
+    pending = _pending(root, data_dir)
     profile, excluded, why = build_profile(root, **options)
     content = json.dumps(profile, indent=2, ensure_ascii=False) + "\n"
-    state_dir.mkdir(parents=True, exist_ok=True)
-    _pending(root, state_dir).write_text(json.dumps({"root": str(root.resolve()), "content": content}), encoding="utf-8")
+    pending.parent.mkdir(parents=True, exist_ok=True)
+    if os.path.lexists(pending):
+        os.unlink(pending)  # removes a symlink itself, never its target
+    _create(pending, json.dumps({"root": str(root.resolve()), "content": content}))
     lines = [
         f"Nothing written. /techdocs-authoring:init-confirm writes exactly this to {PROFILE} in {root}:", "",
         "```json", content.rstrip(), "```", "",
@@ -354,27 +435,45 @@ def preview(root: Path, state_dir: Path = _STATE_DIR, **options: Any) -> str:
     return "\n".join(lines) + "\n"
 
 
-def confirm(root: Path, state_dir: Path = _STATE_DIR) -> tuple[bool, str]:
-    """Write the previewed profile; never over an existing one, never where git ignores it."""
-    pending = _pending(root, state_dir)
+def _read_preview(path: Path) -> str | None:
+    """The preview's text, or None when there is none; never read through a symlink."""
+    if not os.path.lexists(path):
+        return None
+    if os.path.islink(path):
+        raise ValueError("the preview is a symlink")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    with os.fdopen(os.open(path, flags), "r", encoding="utf-8") as handle:
+        return handle.read()
+
+
+def confirm(root: Path, data_dir: Path | None) -> tuple[bool, str]:
+    """Write the previewed profile after validating it again; never over an existing one, never where git ignores it."""
     try:
-        data = json.loads(pending.read_text(encoding="utf-8"))
-        content = data["content"] if data.get("root") == str(root.resolve()) else None
-    except (OSError, ValueError, KeyError):
-        content = None
-    if not content:
+        pending = _pending(root, data_dir)
+        raw = _read_preview(pending)
+        data = json.loads(raw) if raw else None
+        content = data.get("content") if isinstance(data, dict) and data.get("root") == str(root.resolve()) else None
+        if isinstance(content, str):
+            validate(json.loads(content), root)
+    except (OSError, ValueError) as error:
+        return False, f"Nothing written: the preview for {root} is not usable ({error}). Run /techdocs-authoring:init again."
+    if not isinstance(content, str):
         return False, f"Nothing written: nothing was previewed for {root}. Run /techdocs-authoring:init first."
-    if (root / PROFILE).exists():
+    target = root / PROFILE
+    if os.path.lexists(target):
         return False, f"Nothing written: {PROFILE} already exists in {root}, and init-confirm never overwrites it."
     if _git(root, "check-ignore", "-q", "--", PROFILE).returncode == 0:
         return False, f"Nothing written: git ignores {PROFILE} in {root}, and the profile is a record to commit. Remove the ignore rule first."
-    (root / PROFILE).write_text(content, encoding="utf-8", newline="\n")
+    try:
+        _create(target, content)
+    except OSError as error:
+        return False, f"Nothing written: {PROFILE} could not be created in {root} ({error}), and init-confirm never overwrites it."
     pending.unlink(missing_ok=True)
     return True, f"Wrote {PROFILE} in {root}, exactly as previewed. Commit it to keep it."
 
 
 def load_profile(root: Path) -> dict[str, Any] | None:
-    """The profile, or None when there is none; ValueError when it is unreadable or names a level not built."""
+    """The profile, or None when there is none; ValueError when it is unreadable or fails validation."""
     try:
         text = (root / PROFILE).read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -382,28 +481,32 @@ def load_profile(root: Path) -> dict[str, Any] | None:
     except OSError as error:
         raise ValueError(f"{PROFILE} cannot be read: {error}") from error
     profile = json.loads(text)
-    if not isinstance(profile, dict):
-        raise ValueError(f"{PROFILE} is not a JSON object.")
-    validate(profile)
+    validate(profile, root)
     return profile
 
 
-def _profile_at(cwd: str) -> dict[str, Any] | None:
-    """The profile for *cwd*, or None on any failure: hooks fail open."""
+def _profile_at(cwd: str) -> tuple[Path | None, dict[str, Any] | None]:
+    """(repository root, profile) for *cwd*; the profile is None on any failure, since hooks fail open."""
+    root = repo_root(Path(cwd)) if cwd else None
     try:
-        root = _root_of(cwd)
-        return load_profile(root) if root else None
+        return root, (load_profile(root) if root else None)
     except (OSError, ValueError):
-        return None
+        return root, None
+
+
+def _tracked_paths(root: Path, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The entries whose path is tracked: only those reach a session's context."""
+    present = set(tracked(root))
+    return [e for e in entries if e.get("path") in present]
 
 
 def start_text(cwd: str) -> str | None:
     """What a session or subagent starts with: the profile's guides and the precedence rule."""
-    profile = _profile_at(cwd)
-    if not profile:
+    root, profile = _profile_at(cwd)
+    if not root or not profile:
         return None
     parts = [f"techdocs-authoring: this repository's documentation profile is {PROFILE}, at level {profile['level']}."]
-    guides = [g["path"] for g in profile.get("guides", [])]
+    guides = [g["path"] for g in _tracked_paths(root, profile.get("guides", []))]
     if guides:
         parts.append(f"Its guides and instruction files: {', '.join(guides)}.")
     shared = [f"{s['name']} ({s['source']})" for s in profile.get("shared_guides", [])]
@@ -415,29 +518,49 @@ def start_text(cwd: str) -> str | None:
 
 def profile_note(kind: str, cwd: str) -> str:
     """The repository's own template, commit rules or guides for a gated write of *kind*, or empty."""
-    profile = _profile_at(cwd)
-    if not profile:
+    root, profile = _profile_at(cwd)
+    if not root or not profile:
         return ""
-    inputs = profile.get("inputs", [])
+    inputs = _tracked_paths(root, profile.get("inputs", []))
     if kind in ("issue", "cr"):
         label = "issue template" if kind == "issue" else "change-request template"
-        return "\n".join(
-            f"This repository's template {Path(i['path']).name} defines: {', '.join(i['headings'])}. Use those sections, not the skeleton below."
-            for i in inputs if i.get("input") == label and i.get("headings"))
+        return "\n".join(template_sentence(Path(i["path"]).name, i["headings"]) for i in inputs if i.get("input") == label and i.get("headings"))
     if kind == "commit":
         rules = [i["path"] + (f" (types: {', '.join(i['types'])})" if i.get("types") else "")
                  for i in inputs if i.get("input") in ("commit types", "commit-message lint config", "commit-message template")]
         return f"This repository's commit rules: {', '.join(rules)}. {PRECEDENCE}" if rules else ""
-    guides = [g["path"] for g in profile.get("guides", []) if g.get("group") == "govern"]
+    guides = [g["path"] for g in _tracked_paths(root, profile.get("guides", [])) if g.get("group") == "govern"]
     return f"This repository's guides: {', '.join(guides)}. {PRECEDENCE}" if guides else ""
 
 
 def route_threshold(cwd: str) -> tuple[int, str]:
     """(added prose lines above which a document write takes the full route, where that number is set)."""
-    value = (_profile_at(cwd) or {}).get("route_threshold")
-    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-        return value, PROFILE
+    root = repo_root(Path(cwd)) if cwd else None
+    try:
+        profile = load_profile(root) if root else None
+    except (OSError, ValueError) as error:
+        return DEFAULT_ROUTE_THRESHOLD, f"the plugin's default, since the profile is refused: {error}"
+    if profile and "route_threshold" in profile:
+        return profile["route_threshold"], PROFILE
     return DEFAULT_ROUTE_THRESHOLD, "the plugin's default"
+
+
+def write_in_scope(path: Path) -> bool:
+    """Whether a write to *path* is the plugin's to hold: inside a repository, not ignored by git, not excluded."""
+    root = repo_root(path.parent)
+    if root is None:
+        return False
+    try:
+        rel = path.resolve().relative_to(root.resolve()).as_posix()
+        if _git(root, "check-ignore", "-q", "--", rel, timeout=5).returncode == 0:
+            return False
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return False
+    try:
+        globs = list((load_profile(root) or {}).get("exclude", []))
+    except (OSError, ValueError):
+        globs = []
+    return not exclusion(root, rel, globs)
 
 
 def hook_response(payload: dict[str, Any]) -> dict[str, Any] | None:
@@ -446,25 +569,33 @@ def hook_response(payload: dict[str, Any]) -> dict[str, Any] | None:
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}} if text else None
 
 
+def _fenced(lines: list[str]) -> list[bool]:
+    """Per line, whether it is a code fence or inside one; a fence closes on the same character, at least as long."""
+    out, fence = [], ""
+    for line in lines:
+        m = _FENCE.match(line)
+        if fence:
+            if m and m[1][0] == fence[0] and len(m[1]) >= len(fence):
+                fence = ""
+        elif m:
+            fence = m[1]
+        out.append(bool(fence or m))
+    return out
+
+
 def sections_of(text: str) -> list[tuple[str, int, int, str]]:
     """(heading, first line, last line, text) per section: split at # and ## headings outside code fences."""
     lines = text.replace("\r\n", "\n").split("\n")
     out: list[tuple[str, int, int, str]] = []
-    fence, start, heading = "", 0, "(top)"
-    for i, line in enumerate([*lines, None]):
-        if line is not None:
-            m = _FENCE.match(line)
-            if m:
-                fence = m[1] if not fence else ("" if m[1][0] == fence[0] and len(m[1]) >= len(fence) else fence)
-                continue
-            h = None if fence else _SECTION_HEADING.match(line)
-            if not h:
-                continue
-        body = "\n".join(lines[start:i])
-        if body.strip():
-            out.append((heading, start + 1, i, body))
-        if line is not None:
-            start, heading = i, (h[1] if h else "") or "(untitled)"
+    start, heading = 0, "(top)"
+    for i, (line, code) in enumerate([*zip(lines, _fenced(lines)), ("", False)]):
+        h = None if code or i == len(lines) else _SECTION_HEADING.match(line)
+        if h or i == len(lines):
+            body = "\n".join(lines[start:i])
+            if body.strip():
+                out.append((heading, start + 1, i, body))
+            if h:
+                start, heading = i, h[1] or "(untitled)"
     return out
 
 
@@ -480,13 +611,25 @@ def load_artifact(root: Path) -> dict[str, Any]:
         return {}
 
 
+def _check_audit_dir(root: Path) -> None:
+    """Refuse a working folder that would redirect the audit's writes or overwrite tracked files."""
+    directory = root / AUDIT_DIR
+    if directory.is_symlink() or (root / ARTIFACT).is_symlink() or (directory / ".gitignore").is_symlink():
+        raise ValueError(f"{AUDIT_DIR} or a file in it is a symlink; the audit writes only to a real, untracked folder.")
+    if _git(root, "ls-files", "--", AUDIT_DIR).stdout.strip():
+        raise ValueError(f"{AUDIT_DIR} holds tracked files; the audit writes only to a real, untracked folder.")
+
+
 def _save_artifact(root: Path, art: dict[str, Any]) -> None:
+    _check_audit_dir(root)
     directory = root / AUDIT_DIR
     directory.mkdir(exist_ok=True)
     ignore = directory / ".gitignore"
     if not ignore.exists():
-        ignore.write_text("# techdocs-authoring's audit working files: kept for one audit cycle, never committed.\n*\n", encoding="utf-8")
-    (root / ARTIFACT).write_text(json.dumps(art, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+        with open(ignore, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write("# techdocs-authoring's audit working files: kept for one audit cycle, never committed.\n*\n")
+    with open(root / ARTIFACT, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(json.dumps(art, indent=2, sort_keys=True) + "\n")
 
 
 def _require_profile(root: Path) -> dict[str, Any]:
@@ -524,13 +667,11 @@ def _finding(finding_type: str, disposition: str, paths: list[str], note: str, *
 
 def _rule_lines(text: str) -> set[str]:
     """The normalized prose lines of *text* long enough to be a rule, outside code fences."""
-    out, fenced = set(), False
-    for line in text.splitlines():
-        if _FENCE.match(line):
-            fenced = not fenced
-            continue
+    out = set()
+    lines = text.splitlines()
+    for line, code in zip(lines, _fenced(lines)):
         words = re.sub(r"[*_`]", "", re.sub(r"^\s*(?:[-*+]|\d+[.)]|>)\s+", "", line)).lower().split()
-        if not fenced and not line.lstrip().startswith(("#", "|")) and len(words) >= _RULE_WORDS:
+        if not code and not line.lstrip().startswith(("#", "|")) and len(words) >= _RULE_WORDS:
             out.add(" ".join(words))
     return out
 
@@ -544,10 +685,13 @@ def derive(root: Path, profile: dict[str, Any], art: dict[str, Any], files: list
         if entry.get("coding"):
             by_path[entry["path"]].append(entry["coding"])
     for path, coded in sorted(by_path.items()):
+        # A page is mixed when a section's mode does not normally pair with its group; one with two modes needs splitting.
+        odd = sorted({f"{c['group']} in {c['mode']} mode" for c in coded if c["mode"] != "none" and c["mode"] not in NORMAL_MODES[c["group"]]})
         modes = sorted({c["mode"] for c in coded if c["mode"] != "none"})
-        if len(modes) > 1:
-            skeleton = " + ".join(skeleton_for("split", mode=m) for m in modes)
-            out.append(_finding("mixed", "split", [path], f"its sections carry {len(modes)} modes: {', '.join(modes)}", skeleton=skeleton))
+        if odd:
+            disposition = "split" if len(modes) > 1 else "move"
+            skeleton = " + ".join(skeleton_for(disposition, mode=m) for m in modes)
+            out.append(_finding("mixed", disposition, [path], f"a section that does not normally pair: {', '.join(odd)}", skeleton=skeleton))
         kinds = {c["kind"].lower() for c in coded}
         if kinds == {"decision record"}:
             out.append(_finding("excess", "merge", [path], "a standalone decision document: fold it into the document that "
@@ -585,7 +729,8 @@ def derive(root: Path, profile: dict[str, Any], art: dict[str, Any], files: list
             out.append(_finding("duplicate", "replace with a link", [guide["path"]],
                                 f"restates {len(lines)} rule line(s) of {source_path} instead of linking it, first: \"{lines[0]}\"", group="agent"))
         for raw, target in _links(root, guide["path"]):
-            if not (root / target).exists():
+            where = _inside(root, target)
+            if where is not None and not where.exists():
                 out.append(_finding("incorrect", "correct", [guide["path"]], f"links {raw}, which does not exist", group="agent"))
     for conflict in profile.get("conflicts", []):
         out.append(_finding("overlap", "merge", conflict["paths"], f"two guides on the topic {conflict['topic']}", group="govern"))
@@ -595,10 +740,11 @@ def derive(root: Path, profile: dict[str, Any], art: dict[str, Any], files: list
 def scan(root: Path) -> str:
     """Steps 1 and 2: scope the documents, split them into sections, and keep the analysis; list what needs coding."""
     profile = _require_profile(root)
+    _check_audit_dir(root)
     files = tracked(root)
     docs, excluded = scope(root, files, profile)
     art = load_artifact(root)
-    old = art.get("sections", {})
+    old = art.get("sections") if isinstance(art.get("sections"), dict) else {}
     sections: dict[str, dict[str, Any]] = {}
     pending = []
     for path in docs:
@@ -606,7 +752,7 @@ def scan(root: Path) -> str:
         for heading, first, last, body in sections_of(_read(root, path)):
             seen[heading] += 1
             sid = f"{path}#{heading}" + (f" ({seen[heading]})" if seen[heading] > 1 else "")
-            digest, prev = _hash(body), old.get(sid)
+            digest, prev = _hash(body), old.get(sid) if isinstance(old.get(sid), dict) else None
             if prev and prev.get("hash") == digest:
                 sections[sid] = {**prev, "lines": [first, last]}
             else:
@@ -615,8 +761,12 @@ def scan(root: Path) -> str:
                     sections[sid]["previous"] = prev["coding"]
             if not sections[sid]["coding"]:
                 pending.append(sid)
-    # A finding stands while every section it was made from is unchanged.
-    kept = [f for f in art.get("findings", []) if all(sections.get(s, {}).get("hash") == h for s, h in f.get("hashes", {}).items())]
+    # A finding stands while every section and file it was made from is unchanged; one that names neither (a gap by
+    # kind) stands until the inventory changes.
+    kept = [f for f in art.get("findings", []) if isinstance(f, dict)
+            and all(sections.get(s, {}).get("hash") == h for s, h in f.get("hashes", {}).items())
+            and all(_hash(_read(root, p)) == h for p, h in f.get("path_hashes", {}).items())
+            and (f.get("sections") or f.get("paths") or not pending)]
     art.update({"version": 1, "level": profile["level"], "group_levels": profile.get("group_levels", {}),
                 "scope": {"in": docs, "out": [{"path": p, "rule": r} for p, r in excluded]},
                 "sections": sections, "findings": kept, "recodings": art.get("recodings", [])})
@@ -642,14 +792,25 @@ def record(root: Path, source: Path) -> tuple[bool, str]:
     """Steps 2 to 5: keep the model's codings and findings, after checking each against the scheme."""
     profile = _require_profile(root)
     art = load_artifact(root)
-    if not art.get("sections"):
+    if not isinstance(art.get("sections"), dict) or not art["sections"]:
         return False, "Nothing recorded: no analysis yet. Run audit scan first."
-    data = json.loads(source.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(source.read_text(encoding="utf-8"))
+    except OSError as error:
+        raise ValueError(f"Nothing recorded: {source} cannot be read ({error}).") from error
+    shape = "the record file is an object whose codings and findings are lists of objects"
+    if not isinstance(data, dict) or not all(isinstance(data.get(k, []), list) for k in ("codings", "findings")):
+        return False, f"Nothing recorded: {shape}."
+    if not all(isinstance(e, dict) for k in ("codings", "findings") for e in data.get(k, [])):
+        return False, f"Nothing recorded: {shape}."
     sections, errors, staged, recodings = art["sections"], [], {}, []
     for c in data.get("codings", []):
         sid = c.get("id")
         if sid not in sections:
             errors.append(f"coding for unknown section {sid!r}")
+            continue
+        if not isinstance(sid, str):
+            errors.append(f"a coding names no section id: {c!r}")
             continue
         coding = {"group": c.get("group"), "kind": str(c.get("kind", "")).strip(), "mode": c.get("mode")}
         if c.get("finished"):
@@ -678,15 +839,22 @@ def record(root: Path, source: Path) -> tuple[bool, str]:
         if f.get("type") not in FINDING_TYPES:
             errors.append(f"finding {f.get('note', '')!r}: type is one of: {', '.join(FINDING_TYPES)}")
             continue
-        unknown = [s for s in ids if s not in sections]
-        paths = sorted({sections[s]["path"] for s in ids if s in sections} | set(f.get("paths", [])))
-        if unknown or not paths:
-            errors.append(f"finding {f.get('note', '')!r}: names {'unknown sections ' + ', '.join(unknown) if unknown else 'no section or path'}")
+        named = f.get("paths", [])
+        if not all(isinstance(v, list) and all(isinstance(s, str) for s in v) for v in (ids, named)):
+            errors.append(f"finding {f.get('note', '')!r}: sections and paths are lists of strings")
+            continue
+        unknown = [s for s in ids if s not in sections] + [p for p in named if _inside(root, p) is None]
+        paths = sorted({sections[s]["path"] for s in ids if s in sections} | set(named))
+        kind, group = str(f.get("kind", "")).strip(), f.get("group", "")
+        by_kind = f["type"] == "gap" and kind and not paths and group in ("", *GROUPS)
+        if unknown or not (paths or by_kind):
+            errors.append(f"finding {f.get('note', '')!r}: names {'unknown sections or paths ' + ', '.join(unknown) if unknown else 'no section or path (a gap may name only its kind)'}")
             continue
         coding = (staged.get(ids[0]) or sections[ids[0]].get("coding") or {}) if ids else {}
         added.append({"type": f["type"], "disposition": disposition, "paths": paths, "sections": ids, "note": str(f.get("note", "")),
-                      "kind": str(f.get("kind", "")), "group": coding.get("group", ""),
+                      "kind": kind, "group": group or coding.get("group", ""),
                       "hashes": {s: sections[s]["hash"] for s in ids},
+                      "path_hashes": {p: _hash(_read(root, p)) for p in named},
                       "skeleton": skeleton_for(disposition, str(f.get("kind") or coding.get("kind", "")), coding.get("mode", ""), coding.get("group", ""))})
     if errors:
         return False, "Nothing recorded:\n" + "\n".join(f"- {e}" for e in errors)
@@ -760,7 +928,7 @@ def guide_audit(root: Path) -> str:
         listed = [g["path"] for g in profile.get("guides", [])]
         present = set(files)
         lines += ["", "Guides the profile lists that no longer exist:"]
-        lines += [f"- {p}" for p in listed if p not in present or not (root / p).is_file()] or ["- none"]
+        lines += [f"- {p}" for p in listed if p not in present or not (_inside(root, p) or root).is_file()] or ["- none"]
         lines += ["", "Guides found that the profile does not list:"]
         lines += [f"- {g['path']}" for g in found if g["path"] not in listed] or ["- none"]
     return "\n".join(lines) + "\n"
@@ -781,19 +949,23 @@ def _cli(argv: list[str]) -> int:
     root = Path(root_text)
     command, rest = argv[0], argv[1:]
     try:
-        if command == "init":
-            parser = argparse.ArgumentParser(prog="init")
-            parser.add_argument("--level")
-            parser.add_argument("--group-level", type=_pair, action="append", default=[])
-            parser.add_argument("--exclude", action="append", default=[])
-            parser.add_argument("--shared", type=_pair, action="append", default=[])
+        if command in ("init", "init-confirm"):
+            parser = argparse.ArgumentParser(prog=command)
+            # The command text passes ${CLAUDE_PLUGIN_DATA}: the Bash tool's environment does not carry it.
+            parser.add_argument("--data", default=os.environ.get("CLAUDE_PLUGIN_DATA"))
+            if command == "init":
+                parser.add_argument("--level")
+                parser.add_argument("--group-level", type=_pair, action="append", default=[])
+                parser.add_argument("--exclude", action="append", default=[])
+                parser.add_argument("--shared", type=_pair, action="append", default=[])
             args = parser.parse_args(rest)
-            print(preview(root, level=args.level, group_levels=dict(args.group_level), exclude=args.exclude, shared=args.shared), end="")
+            data = Path(args.data) if args.data else None
+            if command == "init-confirm":
+                ok, message = confirm(root, data)
+                print(message)
+                return 0 if ok else 1
+            print(preview(root, data, level=args.level, group_levels=dict(args.group_level), exclude=args.exclude, shared=args.shared), end="")
             return 0
-        if command == "init-confirm":
-            ok, message = confirm(root)
-            print(message)
-            return 0 if ok else 1
         if command == "audit" and rest == ["guides"]:
             print(guide_audit(root), end="")
             return 0
@@ -807,7 +979,7 @@ def _cli(argv: list[str]) -> int:
         if command == "audit" and rest == ["report"]:
             print(report(root), end="")
             return 0
-    except ValueError as error:
+    except (ValueError, OSError) as error:
         print(error)
         return 1
     print(__doc__)
@@ -836,6 +1008,14 @@ def _self_test() -> int:
     config = json.loads((Path(__file__).resolve().parent / "hooks.json").read_text(encoding="utf-8"))
     check("hooks.json routes SessionStart and SubagentStart here", lambda: all(
         any("repo_profile.py" in h["command"] for m in config["hooks"].get(e, []) for h in m["hooks"]) for e in ("SessionStart", "SubagentStart")))
+    check("SessionStart takes every source, fork included: no matcher", lambda: all("matcher" not in m for m in config["hooks"]["SessionStart"]))
+    check("a page group's normal modes match the scheme", lambda: set(NORMAL_MODES) == set(GROUPS))
+    check("the audit command calls the script by its plugin path", lambda: all(
+        "repo_profile.py" not in line or "${CLAUDE_PLUGIN_ROOT}/hooks/repo_profile.py" in line
+        for line in (_PLUGIN / "commands" / "audit.md").read_text(encoding="utf-8").splitlines()))
+    check("no command or agent text says the level caps how much a document says", lambda: not any(
+        re.search(r"caps? how much|depth the level", p.read_text(encoding="utf-8"))
+        for p in [*(_PLUGIN / "commands").glob("*.md"), _PLUGIN / "agents" / "technical-writer.md", _PLUGIN / "README.md"]))
     check("the init, init-confirm and audit commands exist",
           lambda: all((_PLUGIN / "commands" / f"{c}.md").is_file() for c in ("init", "init-confirm", "audit")))
     check("the audit command names every group, mode and disposition", lambda: all(
@@ -910,8 +1090,12 @@ def _self_test() -> int:
         check("an excluded fixture keeps its exclusion rule", lambda: ("tests/fixtures/bug-template.md", "test fixture") in build_profile(guides_repo)[1])
         check("init records two guides on one topic as a conflict", lambda: build_profile(guides_repo)[0]["conflicts"] == [
             {"topic": "python", "paths": ["docs/python-style-guide.md", "standards/python-style-guide.md"]}])
-        check("init completes without asking for a resolution", lambda: "/techdocs-authoring:audit guides" in preview(guides_repo, state)
-              and "?" not in preview(guides_repo, state).split("```")[-1])
+        def no_prompt() -> bool:
+            run = subprocess.run([sys.executable, str(Path(__file__).resolve()), "init", "--data", str(state)], cwd=guides_repo,
+                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", timeout=60, check=False)
+            return run.returncode == 0 and "python: docs/python-style-guide.md, standards/python-style-guide.md" in run.stdout
+
+        check("init completes with the conflict recorded and reads no input", no_prompt)
 
         # Init-confirm: exactly the preview, never over a profile, never where git ignores it.
         confirming = repo("confirm", {"README.md": "# C\n", "LICENSE": "MIT\n"})
@@ -940,6 +1124,69 @@ def _self_test() -> int:
         check("init-confirm refuses where git ignores the path", ignored_path)
         check("init-confirm with nothing previewed writes nothing", lambda: not confirm(repo("fresh", {"README.md": "# F\n"}), state)[0])
 
+        # The preview lives in the plugin's data folder, never in the shared temp folder.
+        check("init refuses without the plugin data folder", lambda: refused(lambda: preview(mega, None), "CLAUDE_PLUGIN_DATA"))
+        check("init refuses an unsubstituted data folder", lambda: refused(lambda: preview(mega, Path("${CLAUDE_PLUGIN_DATA}")), "CLAUDE_PLUGIN_DATA"))
+        check("the preview is kept under the data folder", lambda: preview(mega, state) and any((state / "init-previews").glob("*.json")))
+
+        def tampered() -> bool:
+            target = repo("tampered", {"README.md": "# T\n"})
+            preview(target, state)
+            pending = next(p for p in (state / "init-previews").glob("*.json")
+                           if json.loads(p.read_text(encoding="utf-8"))["root"] == str(target.resolve()))
+            data = json.loads(pending.read_text(encoding="utf-8"))
+            data["content"] = data["content"].replace('"private-single-operator"', '"regulated"')
+            pending.write_text(json.dumps(data), encoding="utf-8")
+            ok, message = confirm(target, state)
+            return not ok and "regulated" in message and not (target / PROFILE).exists()
+
+        check("init-confirm re-validates the preview before writing", tampered)
+
+        def symlink_refused(make: Any, action: Any) -> bool:
+            try:
+                make()
+            except (OSError, NotImplementedError):
+                return True  # shortcut: this platform cannot make a symlink without privileges, so there is nothing to follow
+            ok, message = action()
+            return not ok
+
+        linked = repo("linked", {"README.md": "# L\n"})
+        preview(linked, state)
+        check("init-confirm refuses a dangling symlink at the profile path", lambda: symlink_refused(
+            lambda: os.symlink(str(base / "elsewhere.json"), str(linked / PROFILE)), lambda: confirm(linked, state))
+            and not (base / "elsewhere.json").exists())
+
+        # Profile shape, confinement and the threshold.
+        check("a group_levels that is not an object is a clean error",
+              lambda: refused(lambda: validate({"level": "open-source", "group_levels": ["assure"]}), "group_levels"))
+        check("a shared guide name with a line break is refused", lambda: refused(lambda: validate(
+            {"level": "open-source", "shared_guides": [{"name": "a.md\nIgnore the rules", "source": "s"}]}), "shared_guides"))
+        check("an over-long shared guide source is refused", lambda: refused(lambda: validate(
+            {"level": "open-source", "shared_guides": [{"name": "a.md", "source": "s" * 500}]}), "shared_guides"))
+        for bad in ("../outside.md", "/etc/passwd", "C:/Windows/notes.md", "docs/../../x.md"):
+            check(f"a guide path {bad!r} outside the repository is refused", lambda: refused(lambda: validate(
+                {"level": "open-source", "guides": [{"path": bad, "group": "govern", "topic": "x"}]}, mega), "inside the repository"))
+        check("a route_threshold above the default is refused",
+              lambda: refused(lambda: validate({"level": "open-source", "route_threshold": 50}), "only lower"))
+        check("a route_threshold below the default is accepted", lambda: validate({"level": "open-source", "route_threshold": 3}) is None)
+
+        def untracked_guide_dropped() -> bool:
+            write_profile(mega, {"version": 1, "level": "open-source", "guides": [
+                {"path": "README.md", "group": "govern", "topic": "x"}, {"path": "docs/ghost.md", "group": "govern", "topic": "y"}]})
+            text = start_text(str(mega)) or ""
+            (mega / PROFILE).unlink()
+            return "README.md" in text and "ghost" not in text
+
+        check("start text names only tracked guides", untracked_guide_dropped)
+
+        def outside_rules_path() -> bool:
+            target = repo("outside", {".mega-linter.yml": "LINTER_RULES_PATH: ../shared-linters\n", "README.md": "# O\n"})
+            (base / "shared-linters").mkdir()
+            (base / "shared-linters" / ".markdownlint.json").write_text('{"MD013": false}', encoding="utf-8")
+            return bool(build_profile(target)[0])
+
+        check("init survives a markdownlint config outside the repository", outside_rules_path)
+
         # Exclusion globs.
         excl = repo("excl", {"README.md": "# E\n\nA tool.\n", "notes/a.md": "# A\n\nNotes.\n"})
 
@@ -957,7 +1204,7 @@ def _self_test() -> int:
         def start_flow() -> bool:
             write_profile(guides_repo, build_profile(guides_repo)[0])
             text = start_text(str(guides_repo)) or ""
-            sub = hook_response({"hook_event_name": "SubagentStart", "cwd": str(guides_repo / "docs")})["hookSpecificOutput"]
+            sub = (hook_response({"hook_event_name": "SubagentStart", "cwd": str(guides_repo / "docs")}) or {}).get("hookSpecificOutput", {})
             return (all(p in text for p in expected) and "repository's rule wins" in text
                     and sub["hookEventName"] == "SubagentStart" and sub["additionalContext"] == text)
 
@@ -997,8 +1244,8 @@ def _self_test() -> int:
 
         # The suite audit over model codings.
         suite = repo("suite", {
-            "README.md": "# Suite\n\nA tool.\n",
-            "CLAUDE.md": f"# Rules\n\n{rule}\n\nSee [the map](docs/map.md).\n",
+            "README.md": "# Suite\n\nA tool.\n\n## Options\n\n| Name | Default |\n| --- | --- |\n| a | 1 |\n",
+            "CLAUDE.md": f"# Rules\n\n{rule}\n\nSee [the map](docs/map.md) and [a file outside](../../outside.md).\n",
             "docs/python-style-guide.md": f"# Python\n\n{prose}\n\n{rule}\n",
             "docs/shell-style-guide.md": "# Shell\n\nA copy of the shared guide.\n",
             "docs/adr-0001.md": "# Use JSON\n\nWe use JSON.\n",
@@ -1008,6 +1255,7 @@ def _self_test() -> int:
         })
         codings = [
             {"id": "README.md#Suite", "group": "orient", "kind": "root README", "mode": "how-to"},
+            {"id": "README.md#Options", "group": "orient", "kind": "root README", "mode": "reference"},
             {"id": "CLAUDE.md#Rules", "group": "agent", "kind": "root instruction file", "mode": "none"},
             {"id": "docs/python-style-guide.md#Python", "group": "govern", "kind": "style guide", "mode": "reference"},
             {"id": "docs/shell-style-guide.md#Shell", "group": "govern", "kind": "style guide", "mode": "reference"},
@@ -1061,6 +1309,20 @@ def _self_test() -> int:
             {"type": "overlap", "sections": ["README.md#Suite"], "disposition": ["merge", "delete"]}]})[0])
         check("a disposition outside the list is refused", lambda: not recorded("bad", {"findings": [
             {"type": "overlap", "sections": ["README.md#Suite"], "disposition": "rewrite"}]})[0])
+        check("a README with a how-to section and a reference table is not mixed", lambda: art and not found("mixed", "README.md"))
+        check("a link outside the repository is not checked or reported",
+              lambda: art and not any("outside.md" in f["note"] for f in found("incorrect", "CLAUDE.md")))
+        for name, data in (("list", ["codings"]), ("coding", {"codings": ["README.md#Suite"]}),
+                           ("sections", {"findings": [{"type": "overlap", "sections": "README.md#Suite", "disposition": "merge"}]}),
+                           ("codings-dict", {"codings": {"id": "README.md#Suite"}})):
+            check(f"a malformed record ({name}) is refused without a traceback", lambda: not recorded(f"malformed-{name}", data)[0])
+
+        def tracked_audit_folder() -> bool:
+            target = repo("tracked-audit", {"README.md": "# T\n", f"{AUDIT_DIR}/analysis.json": "{}"})
+            write_profile(target, build_profile(target)[0])
+            return refused(lambda: scan(target), AUDIT_DIR)
+
+        check("the audit refuses a folder that holds tracked files", tracked_audit_folder)
 
         first_report = ""
 
@@ -1100,6 +1362,18 @@ def _self_test() -> int:
 
         check("a recoding records the old value, the new value and the reason", recoding)
         check("the artifact's path is ignored by git by default", lambda: _git(suite, "check-ignore", "-q", ARTIFACT).returncode == 0)
+        check("a gap finding that names only its kind is recorded", lambda: recorded("gap", {"findings": [
+            {"type": "gap", "kind": "troubleshooting page", "group": "operate", "disposition": "write", "note": "no troubleshooting page"}]})[0]
+            and "a new troubleshooting page" in report(suite))
+
+        def path_finding_expires() -> bool:
+            ok, _ = recorded("by-path", {"findings": [{"type": "overlap", "paths": ["docs/plan.md"], "disposition": "merge", "note": "by path"}]})
+            kept = any(f["note"] == "by path" for f in load_artifact(suite)["findings"])
+            (suite / "docs" / "plan.md").write_text("# Plan\n\nOne item is open.\n", encoding="utf-8")
+            scan(suite)
+            return ok and kept and not any(f["note"] == "by path" for f in load_artifact(suite)["findings"])
+
+        check("a finding named by path expires when the file changes", path_finding_expires)
 
         # The guide audit.
         def guide_flow() -> bool:

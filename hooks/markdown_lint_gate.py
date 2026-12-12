@@ -174,7 +174,7 @@ def find_config(md_file: Path) -> Path | None:
     shortcut: `.markdownlint-cli2.*` and `.markdownlintrc` are not read; add them
     if a repository keeps its MD013 settings there.
     """
-    root = next((d for d in md_file.parents if (d / ".git").exists()), None)
+    root = short_form_gate.repo_root(md_file.parent)
     if root is None:
         return None
     for name in _MEGALINTER_CONFIGS:

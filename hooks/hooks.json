@@ -3,7 +3,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "^(Bash|PowerShell|Write|Edit|MultiEdit|Agent|Task|mcp__.*gitlab.*__.*)$",
+        "matcher": "^(Bash|PowerShell|Write|Edit|MultiEdit|Agent|mcp__.*gitlab.*__.*)$",
         "hooks": [
           {
             "type": "command",
@@ -60,7 +60,6 @@
     ],
     "SessionStart": [
       {
-        "matcher": "startup|resume|clear|compact",
         "hooks": [
           {
             "type": "command",

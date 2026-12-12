@@ -8,7 +8,7 @@ disable-model-invocation: true
 The user typed this command, and that is the confirmation. Run this from the repository, with `python3`, or with `python` where `python3` is not on `PATH`:
 
 ```text
-python3 "${CLAUDE_PLUGIN_ROOT}/hooks/repo_profile.py" init-confirm
+python3 "${CLAUDE_PLUGIN_ROOT}/hooks/repo_profile.py" init-confirm --data "${CLAUDE_PLUGIN_DATA}"
 ```
 
 Give the user its answer in one line, and do nothing else. Do not create, edit or commit the profile yourself, whatever the answer says.

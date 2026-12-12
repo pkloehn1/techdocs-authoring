@@ -15,8 +15,11 @@ the checklist for its kind, once per kind. A new document, a new heading or more
 added prose lines than the profile's threshold takes the full route: the denial
 sends the prose to the technical-writer agent, or to the skill's Full route in
 place, and at SubagentStop a result from that route that does not list each
-step it ran is sent back once. An Agent launch whose brief asks for document
-work and names neither the skill nor technical-writer is denied.
+step it ran is sent back once. Only the repository's own files are held: a
+write outside a repository, to a path git ignores, or to an excluded file
+passes. An Agent launch, by an agent type that can write, whose brief asks for
+document work and names neither the skill nor technical-writer is denied once
+per session.
 
 The checklists and the route's steps are read from this plugin's own
 references at call time and never restated here, so the gate cannot drift
@@ -75,20 +78,27 @@ _DOC_KINDS: tuple[tuple[re.Pattern[str], tuple[str, str, str, str]], ...] = (
 )
 _DOC_DEFAULT = ("doc", "Markdown document", "writing-process.md", "A pre-publish self-check")
 
-# Source suffixes -> a line that holds a comment. shortcut: a marker inside a string literal counts as a
-# comment; parse per language if that denies real writes.
-_COMMENTS: tuple[tuple[frozenset[str], re.Pattern[str]], ...] = (
-    (frozenset({".py", ".sh", ".bash", ".zsh", ".ps1", ".psm1", ".rb", ".pl", ".r"}), re.compile(r"^\s*(?:#(?!!)|<#)|\s#\s")),
+# Source suffixes -> (a line that is a comment, a marker that starts one after code). An inline marker counts only
+# where the quotes before it are balanced. shortcut: an escaped quote, an apostrophe inside a string, a multi-line
+# string or a regular-expression literal can still mislead it; parse per language if that denies real writes.
+_COMMENTS: tuple[tuple[frozenset[str], re.Pattern[str], re.Pattern[str]], ...] = (
+    (frozenset({".py", ".sh", ".bash", ".zsh", ".ps1", ".psm1", ".rb", ".pl", ".r"}),
+     re.compile(r"^\s*(?:#(?!!)|<#)"), re.compile(r"\s#\s")),
     (frozenset({".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".c", ".h", ".cc", ".cpp", ".hpp", ".cs", ".java", ".go",
-                ".rs", ".swift", ".kt", ".kts", ".scala", ".php", ".dart"}), re.compile(r"^\s*(?://|/\*|\*)|\s//\s|/\*")),
-    (frozenset({".sql", ".lua", ".hs"}), re.compile(r"^\s*--|\s--\s")),
+                ".rs", ".swift", ".kt", ".kts", ".scala", ".php", ".dart"}),
+     re.compile(r"^\s*(?://|/\*|\*(?:\s|/|$))"), re.compile(r"\s(?://|/\*)")),
+    (frozenset({".sql", ".lua", ".hs"}), re.compile(r"^\s*--"), re.compile(r"\s--\s")),
 )
 
-# A brief asks for document work when it names a document and a writing verb.
-_DOC_ASK = re.compile(r"\b(?:readme|runbook|how-?to|tutorial|adr|changelog|release notes|architecture (?:page|doc|document|overview)"
-                      r"|style guide|guide|documentation|docs)\b", re.IGNORECASE)
-_WRITE_ASK = re.compile(r"\b(?:write|draft|update|edit|add|create|rewrite|revise|document|restructure)\b", re.IGNORECASE)
+# A brief asks for document work when a writing verb governs a document word: up to three words before it, in the
+# same clause, and not negated.
+_DOC_ASK = re.compile(r"\b(?:write|draft|update|edit|add|create|rewrite|revise|document|restructure)\b(?: [\w'-]+){0,3}? "
+                      r"(?:readme|runbook|how-?to|tutorial|adr|changelog|release notes|architecture (?:page|doc|document|overview)"
+                      r"|style guide|guide|documentation|docs)\b")
+_NEGATIONS = {"not", "never", "no", "don't", "dont", "without"}
 _NAMED = re.compile(r"authoring-reference|technical-writer", re.IGNORECASE)
+# Built-in agent types that have no Write or Edit tool.
+_READ_ONLY_AGENTS = {"explore", "plan", "claude-code-guide"}
 _STEP = re.compile(r"^\d+\.\s+\*\*([^*]+)\*\*", re.MULTILINE)
 
 # GitLab MCP tool suffixes, enumerated: create_issue_link and the emoji tools
@@ -210,6 +220,15 @@ def artifact_kind(tool_name: str, tool_input: dict[str, Any]) -> str:
     return kind
 
 
+def repo_root(start: Path) -> Path | None:
+    """The nearest directory from *start* upward that holds .git, or None."""
+    return next((d for d in (start, *start.parents) if (d / ".git").exists()), None)
+
+
+def template_sentence(name: str, headings: list[str]) -> str:
+    return f"This repository's template {name} defines: {', '.join(headings)}. Use those sections, not the skeleton below."
+
+
 def template_note(kind: str, cwd: str) -> str:
     """Name the headings of each issue or merge-request template in *cwd*'s repository, or empty.
 
@@ -219,17 +238,13 @@ def template_note(kind: str, cwd: str) -> str:
     if kind not in _TEMPLATES or not cwd:
         return ""
     try:
-        start = Path(cwd)
-        root = next((d for d in (start, *start.parents) if (d / ".git").exists()), None)
+        root = repo_root(Path(cwd))
         notes = []
         for pattern in _TEMPLATES[kind] if root else ():
             for path in sorted(root.glob(pattern)):
                 headings = _headings(path.read_text(encoding="utf-8")) if path.is_file() else []
                 if headings:
-                    notes.append(
-                        f"This repository's template {path.name} defines: {', '.join(headings)}. "
-                        "Use those sections, not the skeleton below."
-                    )
+                    notes.append(template_sentence(path.name, headings))
         return "\n".join(notes)
     except (OSError, ValueError):
         return ""
@@ -277,8 +292,8 @@ def decide(payload: dict[str, Any], references: Path = _REFERENCES, state_dir: P
         return None if mode == "off" else _steps_check(payload, references, state_dir)
     if tool_name in {"Write", "Edit", "MultiEdit"}:
         return None if mode == "off" else _write_gate(payload, tool_name, tool_input, references, state_dir, mode)
-    if tool_name in {"Agent", "Task"}:
-        return None if mode == "off" else _launch_gate(tool_input, mode)
+    if tool_name == "Agent":
+        return None if mode == "off" else _launch_gate(payload, tool_input, state_dir, mode)
     kind = "" if mode == "off" else artifact_kind(tool_name, tool_input)
     # Markdown written by a shell or a script reaches no edit gate; the commit is the last place to hold it.
     staged, command = "", str(tool_input.get("command", ""))
@@ -316,14 +331,32 @@ def full_route_steps(references: Path = _REFERENCES) -> list[str]:
 
 def _doc_kind(path: Path) -> tuple[str, str, str, str]:
     """(state key, label, reference file, heading) for a Markdown document, from its path in the repository."""
-    root = next((d for d in path.parents if (d / ".git").exists()), None)
+    root = repo_root(path.parent)
     rel = path.relative_to(root).as_posix() if root else path.name
     return next((kind for pattern, kind in _DOC_KINDS if pattern.search(rel)), _DOC_DEFAULT)
 
 
 def _comment_lines(text: str, suffix: str) -> Counter[str]:
-    pattern = next((p for suffixes, p in _COMMENTS if suffix in suffixes), None)
-    return Counter(line.strip() for line in text.splitlines() if pattern and pattern.search(line))
+    style = next(((full, inline) for suffixes, full, inline in _COMMENTS if suffix in suffixes), None)
+    if not style:
+        return Counter()
+    full, inline = style
+
+    def balanced(prefix: str) -> bool:
+        return all(prefix.count(q) % 2 == 0 for q in "'\"`")
+
+    return Counter(line.strip() for line in text.splitlines()
+                   if full.search(line) or any(balanced(line[:m.start()]) for m in inline.finditer(line)))
+
+
+def _in_scope(path: Path) -> bool:
+    """Whether the profile module holds this write to be the plugin's; any failure leaves the write alone."""
+    try:
+        from repo_profile import write_in_scope
+
+        return write_in_scope(path)
+    except Exception:  # noqa: BLE001 -- a scope bug must never block a write
+        return False
 
 
 def _prose(text: str) -> tuple[Counter[str], Counter[str]]:
@@ -361,7 +394,9 @@ def _write_gate(payload: dict[str, Any], tool: str, tool_input: dict[str, Any], 
 
     path = Path(str(tool_input.get("file_path", "")))
     suffix, markdown = path.suffix.lower(), path.suffix.lower() in (".md", ".markdown")
-    texts = proposed_text(tool, tool_input) if markdown or any(suffix in s for s, _ in _COMMENTS) else None
+    if not (markdown or any(suffix in s for s, _, _ in _COMMENTS)) or not _in_scope(path):
+        return None  # plan, memory and scratch files, fixtures, and files outside a repository are not the repository's documents
+    texts = proposed_text(tool, tool_input)
     if texts is None:
         return None
     before, after = texts
@@ -409,31 +444,46 @@ def _write_gate(payload: dict[str, Any], tool: str, tool_input: dict[str, Any], 
                  f"Either way the result ends with a 'Steps run:' line per step. Then send the call again.\n\n{body}")
 
 
-def _launch_gate(tool_input: dict[str, Any], mode: str) -> dict[str, Any] | None:
-    """Answer a launch whose brief asks for document work and names neither the skill nor technical-writer."""
+def _asks_for_docs(brief: str) -> bool:
+    """Whether a writing verb governs a document word in some clause of *brief*, not negated."""
+    for clause in re.split(r"[.;:!?\n]+", brief.lower()):
+        words = " ".join(re.findall(r"[a-z0-9'-]+", clause))
+        for m in _DOC_ASK.finditer(words):
+            if not _NEGATIONS & set(words[:m.start()].split()[-3:]):
+                return True
+    return False
+
+
+def _cannot_write(agent_type: str, cwd: str) -> bool:
+    """Whether the agent type has no Write or Edit tool: a built-in reader, or a definition whose tools leave both out."""
+    name = agent_type.rsplit(":", 1)[-1]
+    if name.lower() in _READ_ONLY_AGENTS:
+        return True
+    root = repo_root(Path(cwd)) if cwd else None
+    for folder in ([root / ".claude" / "agents"] if root else []) + [Path.home() / ".claude" / "agents"]:
+        try:
+            text = (folder / f"{name}.md").read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            continue
+        front = text.split("---", 2)[1] if text.startswith("---") and text.count("---") >= 2 else ""
+        tools = re.search(r"^tools:(.*(?:\n[ \t]+-.*)*)", front, re.MULTILINE)
+        # No tools line means the agent inherits every tool.
+        return bool(tools) and not re.search(r"\b(?:Write|Edit|MultiEdit|NotebookEdit)\b|\*", tools[1])
+    return False
+
+
+def _launch_gate(payload: dict[str, Any], tool_input: dict[str, Any], state_dir: Path, mode: str) -> dict[str, Any] | None:
+    """Answer, once per session, a launch whose brief asks for document work and names neither the skill nor technical-writer."""
     brief = " ".join(str(tool_input.get(k, "")) for k in ("description", "prompt"))
-    if _NAMED.search(f"{brief} {tool_input.get('subagent_type', '')}") or not (_DOC_ASK.search(brief) and _WRITE_ASK.search(brief)):
+    agent_type = str(tool_input.get("subagent_type", ""))
+    if _NAMED.search(f"{brief} {agent_type}") or not _asks_for_docs(brief) or _cannot_write(agent_type, str(payload.get("cwd", ""))):
         return None
     reason = (f"This brief asks for document work and names neither the {_SKILL} skill nor the technical-writer agent, so the "
               "subagent would write without the plugin. Launch technical-writer for the prose, or name the skill in the brief. "
               "A unit that pairs a document with the tests that enforce it stays in one general agent: name the skill, and "
               "that agent takes the full route for the prose and keeps the code work.")
-    return _context(reason) if mode == "remind" else _deny(reason)
-
-
-def _last_assistant_text(transcript: Any) -> str:
-    """The last assistant text in a subagent's JSONL transcript, or empty."""
-    text = ""
-    try:
-        for line in Path(str(transcript)).read_text(encoding="utf-8").splitlines():
-            entry = json.loads(line) if line.strip() else {}
-            message = entry.get("message") if isinstance(entry, dict) and entry.get("type") == "assistant" else None
-            content = message.get("content") if isinstance(message, dict) else None
-            parts = [c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text"] if isinstance(content, list) else []
-            text = "\n".join(parts) or text
-    except (OSError, ValueError, TypeError):
-        return ""
-    return text
+    first = mode != "remind" and first_of_kind(_session_key(payload), "launch", state_dir)
+    return _deny(reason) if first else _context(reason)
 
 
 def _steps_check(payload: dict[str, Any], references: Path, state_dir: Path) -> dict[str, Any] | None:
@@ -445,7 +495,7 @@ def _steps_check(payload: dict[str, Any], references: Path, state_dir: Path) -> 
     if not wrote and not any(k.startswith("full:") for k in seen):
         return None
     steps = full_route_steps(references)
-    message = str(payload.get("last_assistant_message") or "") or _last_assistant_text(payload.get("agent_transcript_path"))
+    message = str(payload.get("last_assistant_message") or "")
     if not steps or not message:
         return None
     tail = message.lower().rpartition("steps run")[2] if "steps run" in message.lower() else ""
@@ -649,15 +699,57 @@ def _self_test() -> int:
         blocked.write_text("", encoding="utf-8")
         check("unwritable state never denies", not first_of_kind("s10", "commit", blocked))
 
-        # Document and comment writes, and the routes they take.
-        docs = Path(scratch) / "docs-repo"
-        (docs / ".git").mkdir(parents=True)
+        # Document and comment writes, and the routes they take, in real repositories so git can say what it ignores.
+        import subprocess
+
+        def git_repo(path: Path, files: dict[str, str]) -> Path:
+            path.mkdir(parents=True)
+            subprocess.run(["git", "-C", str(path), "init", "-q"], check=True, capture_output=True)
+            for rel, body in files.items():
+                (path / rel).parent.mkdir(parents=True, exist_ok=True)
+                (path / rel).write_text(body, encoding="utf-8")
+            subprocess.run(["git", "-C", str(path), "add", "--", *files], check=True, capture_output=True)
+            return path
+
+        docs = git_repo(Path(scratch) / "docs-repo", {
+            "README.md": "# Tool\n\nWhat it does.\n", ".gitignore": "tmp/\n",
+            ".claude/agents/reader.md": "---\nname: reader\ndescription: Reads.\ntools: Read, Grep, Glob\n---\nRead only.\n",
+        })
         readme = docs / "README.md"
-        readme.write_text("# Tool\n\nWhat it does.\n", encoding="utf-8")
 
         def write_call(tool_input: dict[str, Any], session: str, tool: str = "Write", **extra: str) -> Any:
             payload = {"tool_name": tool, "tool_input": tool_input, "session_id": session, "cwd": str(docs), **extra}
             return decide(payload, _REFERENCES, state)
+
+        def fresh(path: Path, body: str = "# Notes\n\nA new document with prose.\n") -> dict[str, str]:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            return {"file_path": str(path), "content": body}
+
+        loose = Path(scratch) / "no-repo" / "plan.md"
+        check("a Markdown plan file outside any repository is silent", write_call(fresh(loose), "r1") is None)
+        check("a Markdown file git ignores is silent", write_call(fresh(docs / "tmp" / "scratch.md"), "r1") is None)
+        check("a fixture Markdown file is silent", write_call(fresh(docs / "tests" / "fixtures" / "sample.md"), "r1") is None)
+        (docs / ".techdocs-profile.json").write_text(json.dumps({"version": 1, "level": "open-source", "exclude": ["archive/**"]}), encoding="utf-8")
+        check("a Markdown file the profile excludes is silent", write_call(fresh(docs / "archive" / "old.md"), "r1") is None)
+        (docs / ".techdocs-profile.json").unlink()
+        check("a comment in a source file git ignores is silent",
+              write_call(fresh(docs / "tmp" / "probe.py", "# A scratch note.\nx = 1\n"), "r1") is None)
+        write_call(fresh(docs / "tmp" / "brief.md"), "r2", agent_id="scratcher")
+        check("a subagent that wrote only ignored scratch is not held at its stop", decide(
+            {"hook_event_name": "SubagentStop", "session_id": "r2", "agent_id": "scratcher", "agent_type": "general-purpose",
+             "last_assistant_message": "Done."}, _REFERENCES, state) is None)
+        check("every document kind's heading is a live section",
+              all(section(f, h) for _, (_, _, f, h) in _DOC_KINDS) and section(_DOC_DEFAULT[2], _DOC_DEFAULT[3]))
+
+        for suffix, line in ((".ts", "const files = glob('src/**/*.ts');"), (".c", "*p = 1;"), (".py", "x = 'a # b'"),
+                             (".js", 'const url = "https://example.com";')):
+            target = docs / f"probe{suffix}"
+            target.write_text("start\n", encoding="utf-8")
+            edit = {"file_path": str(target), "old_string": "start", "new_string": f"start\n{line}"}
+            check(f"{line!r} in {suffix} is not a comment", write_call(edit, f"fp{suffix}", tool="Edit") is None)
+        target = docs / "probe.py"
+        inline = {"file_path": str(target), "old_string": "start", "new_string": "start\nx = 1  # The caller reads 1 as success."}
+        check("an inline comment after code is still a comment", denied(write_call(inline, "fp-inline", tool="Edit")))
 
         section_write = {"file_path": str(readme), "content": "# Tool\n\nWhat it does.\n\n## Usage\n\nRun the tool with one argument.\n"}
         r = write_call(section_write, "w1")
@@ -687,9 +779,13 @@ def _self_test() -> int:
         profile_file.write_text(json.dumps({"version": 1, "level": "open-source", "route_threshold": 1}), encoding="utf-8")
         r = write_call(small, "t3", tool="Edit")
         check("the threshold is read from the repository profile", "Full route" in text(r) and ".techdocs-profile.json" in text(r))
+        profile_file.write_text(json.dumps({"version": 1, "level": "open-source", "route_threshold": 50}), encoding="utf-8")
+        r = write_call(big, "t4", tool="Edit")
+        check("a profile threshold above the default is refused and the default applies",
+              denied(r) and "Full route" in text(r) and "only lower" in text(r))
         profile_file.unlink()
         r = write_call(section_write, "tw", agent_id="w", agent_type="techdocs-authoring:technical-writer")
-        check("technical-writer's own write takes the lite route", "Lite route" in text(r))
+        check("technical-writer's own write takes the lite route", denied(r) and "Lite route" in text(r) and "Full route" not in text(r))
 
         steps = full_route_steps()
         check("the live Full route section lists six steps", len(steps) == 6)
@@ -701,20 +797,39 @@ def _self_test() -> int:
         check("a full-route result that lists each step passes", decide({**stop, "last_assistant_message": listed}, _REFERENCES, state) is None)
         check("a subagent that took no full route is not checked",
               decide({**stop, "agent_id": "other", "last_assistant_message": "Done."}, _REFERENCES, state) is None)
+        writer_stop = {**stop, "session_id": "tw", "agent_id": "w", "agent_type": "techdocs-authoring:technical-writer"}
+        r = decide({**writer_stop, "last_assistant_message": "Done."}, _REFERENCES, state)
+        check("technical-writer that wrote a document is held to the steps", bool(r) and r.get("decision") == "block")
+        check("technical-writer that wrote nothing is not checked",
+              decide({**writer_stop, "agent_id": "w2", "last_assistant_message": "Review done."}, _REFERENCES, state) is None)
+
+        def launch(tool_input: dict[str, Any], session: str) -> Any:
+            return decide({"tool_name": "Agent", "tool_input": tool_input, "session_id": session, "cwd": str(docs)}, _REFERENCES, state)
 
         brief = {"description": "Draft runbook", "prompt": "Write the deployment runbook for the service.", "subagent_type": "general-purpose"}
-        r = run("Agent", brief, session="ag")
+        r = launch(brief, "ag")
         check("a document brief naming neither the skill nor technical-writer is denied", denied(r) and "technical-writer" in text(r))
-        for ask in ("Update the README install section.", "Draft a style guide for shell scripts.", "Write the architecture page for the parser."):
-            check(f"{ask!r} is document work", denied(run("Agent", {"prompt": ask}, session="ag")))
+        r = launch(brief, "ag")
+        check("the launch gate denies once per session, then reminds", not denied(r) and "technical-writer" in text(r))
+        for i, ask in enumerate(("Update the README install section.", "Draft a style guide for shell scripts.",
+                                 "Write the architecture page for the parser.")):
+            check(f"{ask!r} is document work", denied(launch({"prompt": ask, "subagent_type": "general-purpose"}, f"ask{i}")))
         named = {**brief, "prompt": brief["prompt"] + " Use the techdocs-authoring:authoring-reference skill."}
-        check("a launch that names the skill passes", run("Agent", named, session="ag") is None)
-        check("a launch of technical-writer passes", run("Agent", {**brief, "subagent_type": "techdocs-authoring:technical-writer"}, session="ag") is None)
-        check("a code brief is silent", run("Agent", {"prompt": "Fix the parser bug in tool.py."}, session="ag") is None)
+        check("a launch that names the skill passes", launch(named, "ag2") is None)
+        check("a launch of technical-writer passes", launch({**brief, "subagent_type": "techdocs-authoring:technical-writer"}, "ag2") is None)
+        for i, ask in enumerate(("Fix the parser bug in tool.py.", "Add a unit test for the parser; the docs say it returns None.",
+                                 "Find where the README is generated and how to update it.",
+                                 "Review the diff. Do not write anything. Check the README for drift.",
+                                 "Fix the bug described in the guide at docs/x.md and add a test.",
+                                 "Do not update the README.")):
+            for agent in ("Explore", "general-purpose"):
+                check(f"{ask!r} for {agent} is not document work", launch({"prompt": ask, "subagent_type": agent}, f"neg{i}{agent}") is None)
+        for agent in ("Explore", "Plan", "claude-code-guide", "reader"):
+            check(f"{agent}, which cannot write, is exempt", launch({**brief, "subagent_type": agent}, f"ro-{agent}") is None)
 
         # The repository profile, where one exists, names the repository's own template and guides.
-        profiled = Path(scratch) / "profiled"
-        (profiled / ".git").mkdir(parents=True)
+        profiled = git_repo(Path(scratch) / "profiled", {
+            "docs/python-style-guide.md": "# Python\n", ".github/ISSUE_TEMPLATE/feature.md": "## Goal\n## Acceptance\n"})
         (profiled / ".techdocs-profile.json").write_text(json.dumps({
             "version": 1, "level": "open-source",
             "inputs": [{"input": "issue template", "path": ".github/ISSUE_TEMPLATE/feature.md", "headings": ["Goal", "Acceptance"]}],
@@ -734,8 +849,8 @@ def _self_test() -> int:
             return any("short_form_gate.py" in h["command"] and re.search(m.get("matcher", ""), tool)
                        for m in config["hooks"].get(event, []) for h in m["hooks"])
 
-        check("hooks.json routes Write, Edit, MultiEdit, Agent and Task here",
-              all(routed("PreToolUse", t) for t in ("Write", "Edit", "MultiEdit", "Agent", "Task")))
+        check("hooks.json routes Write, Edit, MultiEdit and Agent here, and no Task tool",
+              all(routed("PreToolUse", t) for t in ("Write", "Edit", "MultiEdit", "Agent")) and not routed("PreToolUse", "Task"))
         check("hooks.json routes SubagentStop here", routed("SubagentStop"))
 
         os.environ["TECHDOCS_SHORT_FORM_GATE"] = "remind"
@@ -752,7 +867,7 @@ def _self_test() -> int:
 
 
 def main(argv: list[str]) -> int:
-    """Answer one PreToolUse call on stdin; exit 0 whatever happens."""
+    """Answer one PreToolUse or SubagentStop call on stdin; exit 0 whatever happens."""
     if "--self-test" in argv:
         return _self_test()
     try:
