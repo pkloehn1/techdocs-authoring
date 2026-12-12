@@ -687,9 +687,12 @@ def _save_artifact(root: Path, art: dict[str, Any]) -> None:
 
 
 def _require_profile(root: Path) -> tuple[dict[str, Any], dict[str, str]]:
+    """The profile for an audit step whose findings depend on the level: a refused level stops it, where hooks fall back."""
     profile, refused = load_profile(root)
     if profile is None:
         raise ValueError(f"No {PROFILE} in {root}. Run /techdocs-authoring:init, then /techdocs-authoring:init-confirm, first.")
+    if "level" in refused:
+        raise ValueError(f"The audit did not run: the level field in {PROFILE} is refused. {refused['level']}")
     return profile, refused
 
 
@@ -1239,6 +1242,20 @@ def _self_test() -> int:
                     and "group_levels" in scanned and load_artifact(target).get("group_levels") == {})
 
         check("a refused profile field falls back alone, and the start text and scan name it", refused_field_alone)
+
+        def refused_level_stops_audit() -> bool:
+            target = repo("refused-level", {"README.md": "# L\n\nA tool.\n"})
+            write_profile(target, {"version": 1, "level": "open_source", "group_levels": {"assure": "open-source"}})
+            run = subprocess.run([sys.executable, str(Path(__file__).resolve()), "audit", "scan"], cwd=target, stdin=subprocess.DEVNULL,
+                                 capture_output=True, text=True, encoding="utf-8", timeout=60, check=False)
+            record_file = base / "refused-level.json"
+            record_file.write_text('{"codings": []}', encoding="utf-8")
+            return (run.returncode == 1 and all(w in run.stdout for w in ("level", *LEVELS))
+                    and refused(lambda: record(target, record_file), "level", *LEVELS)
+                    and not (target / AUDIT_DIR).exists() and "open_source" not in (start_text(str(target)) or "open_source"))
+
+        check("a refused level stops audit scan and record, writes nothing, and a raised group level does not mask it",
+              refused_level_stops_audit)
 
         def loads_once() -> bool:
             calls = []
