@@ -4,6 +4,34 @@ All notable changes to this plugin are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 adheres to [Semantic Versioning](https://semver.org).
 
+## [0.6.0](https://github.com/pkloehn1/techdocs-authoring/compare/v0.5.1...v0.6.0) (2026-12-12)
+
+
+### Features
+
+* **commands:** add init, init-confirm and audit over a repository profile ([b06674e](https://github.com/pkloehn1/techdocs-authoring/commit/b06674ec9566927c6c73d10339de73ba84de4500)), closes [#29](https://github.com/pkloehn1/techdocs-authoring/issues/29)
+* **hooks:** route document and comment writes, and answer document briefs ([799d666](https://github.com/pkloehn1/techdocs-authoring/commit/799d6665bee6d81e47fdaf4048d001429cbf5373)), closes [#28](https://github.com/pkloehn1/techdocs-authoring/issues/28) [#29](https://github.com/pkloehn1/techdocs-authoring/issues/29)
+* route every document and comment write through the plugin, with a repository profile and audit ([e712065](https://github.com/pkloehn1/techdocs-authoring/commit/e7120658ad72d8fb6190156ce69d3d50eeeafa31))
+
+
+### Bug Fixes
+
+* **audit:** stop the suite audit when the profile's level is refused ([55c7b36](https://github.com/pkloehn1/techdocs-authoring/commit/55c7b3614e4b3d73c585877e5eca527878e9c586)), closes [#29](https://github.com/pkloehn1/techdocs-authoring/issues/29)
+* **hooks:** hold only the repository's documents, and harden the profile ([b0eb186](https://github.com/pkloehn1/techdocs-authoring/commit/b0eb186df3b8462b371a1c759000480405eb30f5)), closes [#28](https://github.com/pkloehn1/techdocs-authoring/issues/28) [#29](https://github.com/pkloehn1/techdocs-authoring/issues/29)
+* **hooks:** widen the brief match and keep a profile whose one field fails ([31e498c](https://github.com/pkloehn1/techdocs-authoring/commit/31e498cb1505f10d7fb2e35d1cdd50a8675a5b50)), closes [#28](https://github.com/pkloehn1/techdocs-authoring/issues/28) [#29](https://github.com/pkloehn1/techdocs-authoring/issues/29)
+
+
+### Documentation
+
+* **readme:** state what the brief match catches and what it misses ([7d882de](https://github.com/pkloehn1/techdocs-authoring/commit/7d882debe7d02a9314a30de1b4ed84ebafe682f7)), closes [#28](https://github.com/pkloehn1/techdocs-authoring/issues/28) [#29](https://github.com/pkloehn1/techdocs-authoring/issues/29)
+* say what the routes, the profile and the audit do ([95e033c](https://github.com/pkloehn1/techdocs-authoring/commit/95e033cefcff64fecd424f9a271a26a470421f6a)), closes [#28](https://github.com/pkloehn1/techdocs-authoring/issues/28) [#29](https://github.com/pkloehn1/techdocs-authoring/issues/29)
+* say which writes the routes hold and where init keeps its preview ([56f9e1e](https://github.com/pkloehn1/techdocs-authoring/commit/56f9e1e8c5eb1099618f92891850e5c3ff6e0461)), closes [#28](https://github.com/pkloehn1/techdocs-authoring/issues/28) [#29](https://github.com/pkloehn1/techdocs-authoring/issues/29)
+
+
+### Build and CI
+
+* **validate:** run the repository profile's self-test ([9077a33](https://github.com/pkloehn1/techdocs-authoring/commit/9077a33e871d28da6e7fa72b1b07aefe1dcb6f18)), closes [#29](https://github.com/pkloehn1/techdocs-authoring/issues/29)
+
 ## [0.5.1](https://github.com/pkloehn1/techdocs-authoring/compare/v0.5.0...v0.5.1) (2026-12-05)
 
 
