@@ -44,6 +44,8 @@ limit is denied, and a markdownlint finding in tool output, a CI job log, or a
 pasted prompt arrives with the fix from
 [references/style-guide.md](references/style-guide.md).
 
+The same hook holds every other write this skill governs. A short edit to a document or a code comment takes the lite route: its first write of a kind is denied with that kind's checklist. A new document, a new section or a rewrite takes the [Full route](#full-route), and a brief that hands document work to a subagent names this skill or `technical-writer`. Where the repository keeps a profile (`.techdocs-profile.json`), the denials and the session start name its guides: the repository's rule wins, and this skill fills only what it leaves open.
+
 - Pick a canonical style guide and the highest-agreement mechanical rules
   (voice, mechanics, screenshots/media) → [references/style-guide.md](references/style-guide.md)
 - The Diataxis four-mode model and how to choose one mode per page
@@ -109,18 +111,27 @@ mechanical rule here overlaps a craft principle your repo already adopted
 (Strunk-style economy, a grade-9 readability target, single-source-of-truth),
 treat them as the same shared baseline, not competing rulesets.
 
-## Quick entry point
+## Full route
 
-Starting or reviewing a doc:
+A new document, a new section, or a rewrite takes these steps in order. The `technical-writer` agent runs them; a subagent, which cannot launch one, runs them in place and keeps its code work. When an audit disposition asked for the write, it names the skeleton for step 2.
 
 1. **Classify.** Name the audience, the single goal, and the Diataxis mode.
-2. **Template.** Pull the matching skeleton + reviewer checklist from
-   [references/templates-and-checklists.md](references/templates-and-checklists.md).
-3. **Draft, then edit.** Outline and draft; then run the editing pass (clarity,
-   conciseness, correctness) from
-   [references/writing-process.md](references/writing-process.md) as a separate
-   step.
-4. **Verify.** Run the project's Markdown linters (`pre-commit`, `markdownlint`,
-   or `vale`) to catch line-length and other findings, then confirm the reader
-   can complete the task, every link resolves, and the page holds exactly one
-   mode.
+2. **Template.** Take the repository's own template if it has one, else the matching skeleton and checklist from [references/templates-and-checklists.md](references/templates-and-checklists.md).
+3. **Draft.** Outline, then draft; do not edit yet.
+4. **Edit.** Run the editing pass (clarity, conciseness, correctness) from [references/writing-process.md](references/writing-process.md) as a separate step.
+5. **Check.** Hold the draft to the checklist line by line, and to the repository's guides where the profile names them; revise every line that fails.
+6. **Lint.** Run the repository's Markdown linters (`pre-commit`, `markdownlint`, or `vale`) and fix what they report; confirm every link resolves and the page holds one mode.
+
+The result ends with one line per step, so the caller can see what ran:
+
+```text
+Steps run:
+- Classify: <mode, audience, goal>
+- Template: <skeleton or template used>
+- Draft: <what was drafted>
+- Edit: <what the pass changed>
+- Check: <checklist and guides applied>
+- Lint: <command run and its result, or why none ran>
+```
+
+A small write (a code comment, or a short edit to an existing document) takes the lite route instead: check it against its checklist and send it.

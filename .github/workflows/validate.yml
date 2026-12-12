@@ -70,6 +70,18 @@ jobs:
           jq -e '.hooks.PreToolUse | length > 0' hooks/hooks.json >/dev/null
           python3 hooks/short_form_gate.py --self-test
 
+      # The self-test reads the live skeletons and audit command, and builds
+      # scratch repositories with git.
+      - name: Validate the repository profile and audit
+        run: |
+          set -Eeuo pipefail
+          for event in SessionStart SubagentStart; do
+            jq -e --arg e "${event}" \
+              '[.hooks[$e][]?.hooks[]?.command | select(contains("repo_profile.py"))] | length == 1' \
+              hooks/hooks.json >/dev/null || { echo "FAIL hooks.json: ${event} does not run repo_profile.py"; exit 1; }
+          done
+          python3 hooks/repo_profile.py --self-test
+
       # Same contract: the self-test reads the live MD013 guidance section.
       - name: Validate the Markdown line-length gate hook
         run: |

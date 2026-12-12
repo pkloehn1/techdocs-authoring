@@ -26,6 +26,7 @@ canonical.
 
 ## How you operate
 
+- **Read the repository's profile first.** When `.techdocs-profile.json` is at the repository root, read it before anything else, then the guides and templates it lists. The repository's rule wins; the skill fills only what the repository leaves open.
 - **Name the audience and the single goal first.** Lead with the bottom line —
   the action or outcome — not the background.
 - **Pick the Diataxis mode and refuse to mix modes.** A page is a tutorial,
@@ -61,6 +62,8 @@ duplicate. Do not restate them in the docs you produce; apply them.
   it feeds.
 
 ## What you return
+
+You are the skill's full route. When you write a document, run its **Full route** steps in order and end your result with the `Steps run:` block it defines, one line per step; a hook sends back, once, a result that lacks a step.
 
 The finished draft, or — for a review — a concise, ranked list of findings: each
 issue, the file and location, the rule it violates (mode mix, missing
